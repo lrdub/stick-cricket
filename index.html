@@ -69,6 +69,7 @@ const SKY_D = 30;
 function setSky(tx, tz) { const D = SKY_D; sky.x = tx; sky.y = D * Math.sin(sky.th); sky.z = tz + D * Math.cos(sky.th); }
 
 // ===================== state =====================
+let hints = localStorage.getItem('stickHints') === '1', hint = null;
 let state = 'menu', paused = false, best = +(localStorage.getItem('stickBest') || 0);
 let score = 0, wickets = 0, balls = 0, thisOver = [], bowlerOf = [], bowler, ball, swing, hb, fielders, runners, phase, phaseT, timers = [];
 let msg = '', msg2 = '', msgColor = '#fff', msgTimer = 0, banner = null, aimFx = null, particles = [], stumpsHit = null, lastResult = null;
@@ -128,6 +129,34 @@ function naturalAngles(x, len) {
   return t[len][side];
 }
 
+// ----- coaching hints -----
+function ballDesc(x, len) {
+  const side = x > 0.22 ? 'outside off' : x < -0.18 ? 'on your pads' : 'on the stumps';
+  return { FULL: 'Full ball', GOOD: 'Good length ball', SHORT: 'Short ball' }[len] + ' ' + side;
+}
+function shotAdvice(a) {
+  if (Math.abs(a) > 2.2) return a > 0 ? 'a late cut (tap down-right)' : 'a leg glance (tap down-left)';
+  if (Math.abs(a) < 0.3) return 'a straight drive (tap up)';
+  if (a > 0) return a > 1.2 ? 'a cut (tap right)' : 'a cover drive (tap up-right)';
+  return a < -1.2 ? 'a pull (tap left)' : 'a flick to leg (tap up-left)';
+}
+function timingHint(dt, tol) {
+  const e = Math.abs(dt), ms = Math.round(e / SPEED);
+  if (e < 40 * tol) return ['Perfect timing ✓', '#7f7'];
+  if (e < 75 * tol) return ['Good timing (a touch ' + (dt > 0 ? 'early' : 'late') + ')', '#bf7'];
+  if (e < 150 * tol) return [(dt > 0 ? 'Too early' : 'Too late') + ' by ' + ms + ' ms', '#fc6'];
+  return [(dt > 0 ? 'Way too early' : 'Way too late') + ' (' + ms + ' ms)', '#f77'];
+}
+function shotHint(opt) {
+  const x = ballPos(BAT_Z).x, nat = naturalAngles(x, ball.len), d = ballDesc(x, ball.len);
+  const best = shotAdvice(nat[0]);
+  if (!opt) return ['No shot. ' + d + ': try ' + best, '#fc6'];
+  if (opt.block) return ['Blocked: safe. ' + d + ': to score, try ' + best, '#ccc'];
+  const diff = Math.min(...nat.map(n => Math.abs(wrap(opt.ang - n))));
+  if (diff < 0.6) return ['Right shot ✓ (' + d.toLowerCase() + ')', '#7f7'];
+  return [(diff < 1.2 ? 'Not quite the shot. ' : 'Wrong shot! ') + d + ': try ' + best, diff < 1.2 ? '#fc6' : '#f77'];
+}
+
 // called on tap: { block: true } or { ang }
 function swingAt(opt) {
   if (state !== 'play' || paused || swing || phase === 'hit' || phase === 'dead') return;
@@ -137,6 +166,7 @@ function swingAt(opt) {
   ball.swung = true;
   const dt = (BAT_Z - ball.z) / ball.speed; // ms until ball reaches bat (+ early, - late)
   const err0 = Math.abs(dt);
+  hint = { lines: [timingHint(dt, tol), shotHint(opt)] };
   if (err0 > 150 * tol || ball.z > BAT_Z + 0.3) return; // missed – ball carries on to pads / stumps
   const hx = ball.x, hy = ball.y, hz = ball.z;
   let ang, h, vy, label, kind;
@@ -214,7 +244,7 @@ function update(dt) {
   if (phase === 'runup') {
     bowler.t += dt;
     if (!banner || banner.t < 900) bowler.z += (bowler.bw.kind === 'spin' ? 0.0045 : 0.0075) * dt;
-    if (bowler.z >= -19.9) { phase = 'delivery'; bowler.released = true; bowler.t = 0; ball.active = true; }
+    if (bowler.z >= -19.9) { phase = 'delivery'; bowler.released = true; bowler.t = 0; ball.active = true; hint = null; }
   } else { bowler.t += dt; if (bowler.z < -17.5) bowler.z += 0.003 * dt; }
 
   if (phase === 'delivery' && ball.active) {
@@ -321,6 +351,7 @@ function describe() {
 
 function endBall(result, text, color, sub, keepCam) {
   if (phase === 'dead') return;
+  if (!ball.swung && !hint) hint = { lines: [['You left it', '#ccc'], shotHint(null)] };
   phase = 'dead'; ball.done = true;
   balls++;
   if (result === 'W') wickets++; else score += result;
@@ -551,6 +582,7 @@ function drawHUD() {
   if (bw) { ctx.fillStyle = '#ffe066'; ctx.fillText(`${bw.name} (${bw.type.toLowerCase()})`, 118, 50); }
   ctx.fillStyle = '#fff'; ctx.fillText('This over: ' + thisOver.map(b => b === 0 ? '•' : b).join(' '), 20, 74);
   // pause button
+  drawHintBox(); drawHintButton();
   ctx.fillStyle = 'rgba(0,0,0,0.55)'; roundRect(PAUSE.x, PAUSE.y, PAUSE.w, PAUSE.h, 8); ctx.fill();
   ctx.fillStyle = '#fff'; ctx.fillRect(PAUSE.x + 17, PAUSE.y + 14, 6, 24); ctx.fillRect(PAUSE.x + 29, PAUSE.y + 14, 6, 24);
   if (phase === 'hit' && runners.s >= 1) text(`Runs: ${Math.floor(runners.s)}`, W - 80, 90, 22);
@@ -568,7 +600,19 @@ function drawHUD() {
   }
 }
 
-const BLOCK_R = 42, PAUSE = { x: W - 62, y: 10, w: 52, h: 52 };
+const BLOCK_R = 42, PAUSE = { x: W - 62, y: 10, w: 52, h: 52 }, HINT = { x: W - 124, y: 10, w: 52, h: 52 };
+function drawHintButton() {
+  ctx.fillStyle = hints ? 'rgba(255,214,0,0.9)' : 'rgba(0,0,0,0.55)'; roundRect(HINT.x, HINT.y, HINT.w, HINT.h, 8); ctx.fill();
+  const bx = HINT.x + HINT.w / 2; ctx.fillStyle = hints ? '#fff' : '#ffe066'; ctx.beginPath(); ctx.arc(bx, HINT.y + 19, 9, 0, 7); ctx.fill(); ctx.fillRect(bx - 5, HINT.y + 26, 10, 6); ctx.fillStyle = '#888'; ctx.fillRect(bx - 4, HINT.y + 32, 8, 3);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = 'bold 10px sans-serif'; ctx.fillStyle = hints ? '#000' : '#ddd'; ctx.fillText(hints ? 'HINTS ON' : 'HINTS', HINT.x + HINT.w / 2, HINT.y + 44); ctx.textBaseline = 'alphabetic';
+}
+function drawHintBox() {
+  if (!hints || !hint || state !== 'play') return;
+  ctx.font = 'bold 17px sans-serif'; const w = Math.max(...hint.lines.map(l => ctx.measureText(l[0]).width)) + 24;
+  ctx.fillStyle = 'rgba(0,0,0,0.65)'; roundRect(10, H - 70, w, 60, 8); ctx.fill();
+  ctx.textAlign = 'left'; hint.lines.forEach((l, i) => { ctx.fillStyle = l[1]; ctx.fillText(l[0], 22, H - 46 + i * 24); });
+}
 
 function drawOverlay() {
   if (state === 'play' && !paused) return;
@@ -582,17 +626,19 @@ function drawOverlay() {
     ['You\'re the batsman. The ball comes towards you from the bowler.',
      'TAP WHERE YOU WANT TO HIT IT, just as the ball reaches the bat:',
      'left = leg side   •   up = straight   •   right = off side   •   below = behind',
-     'Tap ON the batsman (inside the circle) to block.',
+     'Tap ON the batsman (inside the circle) to block.  HINTS button = coaching tips',
      'Play with the ball: cut short ones outside off, pull short ones at you,',
      'drive the full ones. Hit across the line and you\'ll edge it or sky it.',
      `${OVERS} overs (fast, spin, express pace) • ${WICKETS} wickets • Best: ${best}`
     ].forEach((t, i) => ctx.fillText(t, W / 2, 135 + i * 33));
     text('TAP TO BAT', W / 2, 395, 34, '#ffe066');
+    drawHintButton();
   } else if (state === 'over') {
     text('INNINGS OVER', W / 2, 160, 54);
     text(`You scored ${score}/${wickets} off ${balls} balls`, W / 2, 225, 32);
     text(score >= best && score > 0 ? '🏆 New best score!' : `Best: ${best}`, W / 2, 275, 30, '#ffe066');
     text('TAP TO PLAY AGAIN', W / 2, 350, 30, '#ffe066');
+    drawHintButton();
   }
 }
 
@@ -616,11 +662,13 @@ function loop(now) {
 }
 
 // ===================== input =====================
+function toggleHints() { hints = !hints; localStorage.setItem('stickHints', hints ? '1' : '0'); say(hints ? 'Hints ON' : 'Hints OFF', '#ffd600', '', 900); }
 function handleTap(cx, cy) {
   const r = cv.getBoundingClientRect();
   const x = (cx - r.left) * W / r.width, y = (cy - r.top) * H / r.height;
+  if (x > HINT.x - 6 && x < HINT.x + HINT.w + 4 && y < HINT.y + HINT.h + 10) { toggleHints(); return; }
   if (state === 'menu' || state === 'over') { newInnings(); return; }
-  if (x > PAUSE.x - 10 && y < PAUSE.y + PAUSE.h + 10) { paused = !paused; return; }
+  if (x > PAUSE.x - 4 && y < PAUSE.y + PAUSE.h + 10) { paused = !paused; return; }
   if (paused) { paused = false; return; }
   if (cam !== KEEPER_CAM) return;
   const b = batsmanScreen(), dx = x - b.x, dy = y - b.y;
@@ -635,6 +683,7 @@ addEventListener('keydown', e => { // desktop extras
   const map = { ArrowLeft: -1.2, ArrowUp: 0, ArrowRight: 1.3, KeyQ: -2.6, KeyE: 2.6 };
   if (e.repeat) return;
   if (state !== 'play' && (e.code === 'Space' || e.code === 'Enter')) return newInnings();
+  if (e.code === 'KeyH') { toggleHints(); return; }
   if (e.code === 'KeyP' || e.code === 'Escape') { if (state === 'play') paused = !paused; return; }
   if (e.code === 'ArrowDown' || e.code === 'Space') { e.preventDefault(); aimFx = { t: 600, block: true }; swingAt({ block: true }); }
   else if (e.code in map) { e.preventDefault(); aimFx = { t: 600, ang: map[e.code] }; swingAt({ ang: map[e.code] }); }
