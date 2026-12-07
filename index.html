@@ -370,7 +370,7 @@ function drawGround() {
     ctx.save(); ropePath(); ctx.closePath(); ctx.fillStyle = '#3c8d2f'; ctx.fill(); ctx.clip();
     for (let z = -80; z < 60; z += 6) poly([[-80, 0, z], [80, 0, z], [80, 0, z + 3], [-80, 0, z + 3]], '#45993a');
     ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1.5; // 30-yard circle
-    ctx.beginPath(); for (let a = 0; a <= 6.3; a += 0.1) { const p = P(Math.sin(a) * 27, 0, FIELD_C - Math.cos(a) * 27); a ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); } ctx.stroke();
+    ctx.beginPath(); let pen = false; for (let a = 0; a <= 6.3; a += 0.1) { const p = P(Math.sin(a) * 27, 0, FIELD_C - Math.cos(a) * 27); if (!p) { pen = false; continue; } pen ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); pen = true; } ctx.stroke();
     ctx.restore();
   }
   ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ropePath(); ctx.stroke();
