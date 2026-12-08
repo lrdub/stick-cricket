@@ -38,7 +38,7 @@ const SPEED = +(new URLSearchParams(location.search).get('speed') || 1); // for 
 // Metres. Striker's stumps at z=0, bowler's stumps at z=-20. +x = off side for a right-hander, y = up.
 const OVERS = 3, WICKETS = 3;
 const FIELD_C = -10, ROPE_R = 62;
-const GRAV = 1.4e-5, ROLL = 6e-6, THROW = 0.021, RUN_TIME = 1600, RUN_START = 250, FIELDER_SPEED = 0.0062, REACT = 450;
+const GRAV = 1.4e-5, ROLL = 6e-6, THROW = 0.016, RUN_TIME = 1600, RUN_START = 250, FIELDER_SPEED = 0.0062, REACT = 450;
 const BAT_Z = -0.95, PAD_Z = -1.1, STUMP_HALF = 0.115 + 0.036, STUMP_H = 0.71;
 const BX = -0.12, BZ = -1.15; // batsman body position
 
@@ -290,8 +290,11 @@ function updateHit(dt) {
     runners.s = runners.s < goal ? Math.min(goal, runners.s + step) : Math.max(goal, runners.s - step);
   }
   if (hb.held) { // ball thrown back in
-    const h = hb.held; h.t += dt; const k = Math.min(1, h.t / h.dur);
-    hb.x = h.fx + (h.tx - h.fx) * k; hb.z = h.fz + (h.tz - h.fz) * k; hb.y = 1.2 + Math.sin(k * Math.PI) * 2;
+    const h = hb.held; h.t += dt;
+    const k = Math.max(0, Math.min(1, (h.t - (h.pick || 0)) / h.dur)); // pick-up first, then the throw
+    const loop = Math.min(9, Math.hypot(h.tx - h.fx, h.tz - h.fz) * 0.14);
+    hb.x = h.fx + (h.tx - h.fx) * k; hb.z = h.fz + (h.tz - h.fz) * k;
+    hb.y = h.t < (h.pick || 0) ? 0.5 + 0.7 * Math.min(1, h.t / (h.pick || 1)) : 1.2 + Math.sin(k * Math.PI) * loop;
     if (k >= 1 && runners.s === runners.target && !hb.ended) { hb.ended = true; finishRuns(); }
   } else {
     stepBall(hb, dt); hb.t += dt;
@@ -330,10 +333,11 @@ function fieldBall(f) {
   const toEnd = Math.floor(runners.s) % 2 === 0 ? -20 : 0;
   const tz = Math.abs(f.z - 0) < Math.abs(f.z + 20) ? 0 : -20; // nearest stumps
   const dist = Math.hypot(f.x, f.z - tz), dur = dist / THROW;
-  const tReturn = phaseT + dur;
+  const pick = rand(380, 600); // gather the ball and set to throw
+  const tReturn = phaseT + pick + dur;
   runners.target = Math.max(0, Math.min(3, Math.floor((tReturn - RUN_START) / RUN_TIME)));
   if (hb.kind === 'block' && runners.target > 1) runners.target = 1;
-  hb.held = { fx: f.x, fz: f.z, tx: 0.3, tz, t: 0, dur }; f.target = null;
+  hb.held = { fx: f.x, fz: f.z, tx: 0.3, tz, t: 0, pick, dur }; f.target = null;
 }
 
 function finishRuns() {
