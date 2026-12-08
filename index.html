@@ -130,6 +130,7 @@ let ballTrail = [], crowdCheer = 0, hawkEye = null, spectatorFx = null;
 let umpire = { pose: 'idle', t: 0 };
 let bubbles = [], pigeon = null, streaker = null, duck = null;
 let headHitFx = null, bloodPools = [], bloodDrops = [], keeperTake = null, dropCount = 0;
+let comm = { text: '', age: 0 };
 let sixStreak = 0, bowlerEmote = null, batEmote = null, milestones = {}, seenPigeon = false, seenStreaker = false;
 let drag = null;
 
@@ -147,6 +148,48 @@ function quip(text, wx, wy, wz, dur = 1800, bg = '#fff', fg = '#111') {
 function quipScreen(text, sx, sy, dur = 1800, bg = '#fff', fg = '#111') {
   bubbles.push({ text, sx, sy, t: dur, max: dur, bg, fg });
   if (bubbles.length > 4) bubbles.shift();
+}
+
+// ===================== Jim Maxwell-style subtle commentary =====================
+function commentate(line) {
+  if (!line) return;
+  comm = { text: line, age: 0 };
+}
+function cap(s) { return s ? s[0].toUpperCase() + s.slice(1) : ''; }
+function posLabel(name) {
+  if (!name) return 'the fielder';
+  const m = { '1st slip': 'first slip', '2nd slip': 'second slip', 'Keeper': 'the keeper' };
+  return m[name] || name.toLowerCase();
+}
+function cricketShotName(sw, hitAng, b) {
+  if (!sw) return 'shot';
+  if (sw.type === 'block') return (b && b.len === 'SHORT') ? 'defensive prod' : 'forward defensive';
+  if (sw.type === 'ramp') return 'ramp shot';
+  if (sw.type === 'latecut') return 'late cut';
+  if (sw.type === 'glance') return 'leg glance';
+  if (sw.type === 'cut') return (b && b.len === 'SHORT') ? 'square cut' : 'cover drive';
+  if (sw.type === 'pull') return (b && b.bouncer) ? 'hook shot' : (b && b.len === 'SHORT') ? 'pull shot' : 'flick off the pads';
+  const a = hitAng != null ? hitAng : (sw.ang || 0);
+  if (a > 0.25) return 'cover drive';
+  if (a < -0.25) return 'on drive';
+  return 'straight drive';
+}
+function corridorName(ang, kind) {
+  if (kind === 'ramp') return 'over the keeper';
+  const a = wrap(ang || 0);
+  if (Math.abs(a) < 0.28) return pick(['back past the bowler', 'between mid-off and mid-on']);
+  if (a > 0) {
+    if (a < 0.72) return pick(['past mid-off', 'through extra cover']);
+    if (a < 1.35) return pick(['through cover', 'between cover and point']);
+    if (a < 2.05) return pick(['square of the wicket past point', 'past point']);
+    if (a < 2.75) return 'past gully towards third man';
+    return 'fine past the slips';
+  }
+  if (a > -0.72) return 'past mid-on';
+  if (a > -1.35) return pick(['through midwicket', 'wide of mid-on']);
+  if (a > -2.05) return pick(['forward of square leg', 'through square leg']);
+  if (a > -2.75) return 'down towards fine leg';
+  return 'fine past the keeper';
 }
 
 // Drifting sky clouds
@@ -209,6 +252,7 @@ function newInnings() {
   sixStreak = 0; bowlerEmote = null; batEmote = null; milestones = {};
   seenPigeon = false; seenStreaker = false; streaker = null; duck = null;
   headHitFx = null; bloodPools = []; bloodDrops = []; keeperTake = null;
+  comm = { text: '', age: 0 };
   showHelp = false; paused = false;
   state = 'play'; newBall();
 }
@@ -233,6 +277,26 @@ function newBall() {
   bowlerEmote = sixStreak >= 2 ? { type: 'grumpy', t: 0 } : null;
   if (sixStreak >= 2) quip(pick(["I'm telling the captain.", "Can I bowl underarm?", "This pitch is a road!"]), -0.6, 1.9, -22, 2200, '#ffe8e8', '#700');
   fielders = makeFielders(bw.kind);
+  // Subtle Jim Maxwell field-setting notes
+  if (balls % 6 === 0) {
+    if (over === 0) commentate(`${bw.name} steaming in — two slips and a gully waiting, cover and point guarding the off side.`);
+    else if (over === 1) commentate(`${bw.name} into the attack — silly point and short leg crowding the bat, keeper standing up.`);
+    else commentate(`Under lights for the final over — ${bw.name} with two slips, gully, and fine leg back for the hook.`);
+  } else if (Math.random() < 0.32) {
+    const notes = bw.kind === 'spin'
+      ? [
+          'Silly point and short leg crouched under the helmet, waiting for the bat-pad.',
+          'The keeper up to the stumps for the spinner; cover and midwicket guarding the singles.',
+          'Slip waiting for the outside edge if it turns past the bat.'
+        ]
+      : [
+          'First and second slip crouching low in the cordon, waiting for a nick.',
+          'Mid-off and mid-on set deep, inviting the straight or cover drive.',
+          'Point and cover well placed for anything square on the off side.',
+          'Fine leg back on the rope, watching for the pull or leg glance.'
+        ];
+    commentate(pick(notes));
+  }
   bowler = { z: bw.from, t: 0, released: false, bw };
   runners = { s: 0, target: null };
   // Rare pitch pigeon (~22% chance, guaranteed by ball 4 if unseen)
@@ -370,9 +434,27 @@ function swingAt(opt) {
     else { kind = 'edge'; ang = opt.ang >= 0 ? rand(2.35, 3.12) : rand(-3.05, -2.55); h = rand(0.012, 0.021); vy = bowler.bw.kind === 'pace' ? rand(-0.0018, 0.0042) : rand(-0.002, 0.003); }
     swing.q = q;
   }
-  hb = { x: hx, y: hy, z: hz, vx: Math.sin(ang) * h, vz: -Math.cos(ang) * h, vy, bounced: false, held: null, kind, t: 0 };
+  hb = { x: hx, y: hy, z: hz, vx: Math.sin(ang) * h, vz: -Math.cos(ang) * h, vy, ang, bounced: false, held: null, kind, t: 0, fielder: null, fielderRef: null };
   ball.active = false; ball.done = true;
   phase = 'hit'; phaseT = 0; ballTrail = [];
+  // Subtle live commentary on the shot played
+  const shotNm = cricketShotName(swing, ang, ball);
+  const corr = corridorName(ang, kind);
+  if (kind === 'edge') {
+    commentate(pick(['Thick edge off the bat — carrying towards the cordon!', 'Gets an outside edge, flying behind square!']));
+  } else if (kind === 'skied') {
+    commentate(`Miscued the ${shotNm} — high in the air, fielders converging...`);
+  } else if (kind === 'block') {
+    commentate(pick([`Solid ${shotNm}, right behind the line of the ball.`, `Dead bat — neat ${shotNm}, respecting the good delivery.`]));
+  } else if (kind === 'ramp') {
+    commentate(`Cheeky ${shotNm} ${corr} — using the pace nicely!`);
+  } else if (kind === 'loft') {
+    commentate(`Cleanly struck — a handsome ${shotNm} ${corr}!`);
+  } else if (kind === 'strong') {
+    commentate(`Crisp ${shotNm} ${corr}, lovely timing.`);
+  } else {
+    commentate(`Worked away with a ${shotNm} ${corr}.`);
+  }
   // Tactile feedback: hit-stop, screen shake, haptics, burst
   if (kind === 'loft' || kind === 'ramp') {
     hitStop = 46; triggerShake(6.5, 240); buzz([26]);
@@ -442,6 +524,7 @@ function update(dt) {
   // Ambient sky clouds
   for (const c of CLOUDS) { c.x += c.v * dt / 1000; if (c.x > 1.2) c.x = -0.2; }
   if (msgTimer > 0) msgTimer -= dt;
+  if (comm.text) comm.age += dt;
   if (banner && (banner.t -= dt) <= 0) banner = null;
   if (aimFx) aimFx.t -= dt;
   if (crowdCheer > 0) crowdCheer -= dt;
@@ -513,6 +596,7 @@ function update(dt) {
       streaker.quipped = true;
       quip('WOOHOO!', streaker.x, 2.0, streaker.z, 1300, '#ffe0f0', '#b00');
       quip('HEY! STOP!', streaker.x - streaker.dir * 5.5, 2.0, streaker.z + 0.6, 1300, '#e6f0ff', '#124');
+      commentate('Bit of unsolicited entertainment on the outfield — security earning their keep today.');
     }
     if (Math.abs(streaker.x) > 36) streaker = null;
   }
@@ -570,6 +654,9 @@ function update(dt) {
       const p = P(0, STUMP_H, 0); if (p) burst(p.x, p.y, '#fa0', 36);
       umpire = { pose: 'out', t: 0 };
       quip(ball.swung ? pick(["Fresh air!", "Timber!!", "Cleaned him up!"]) : pick(["Brilliant leave, mate.", "Left a straight one!"]), 0.35, 1.3, fielders[0].z, 1900);
+      commentate(ball.swung
+        ? pick(['Clean through the gate — bowled him! Lovely delivery.', 'Beaten on the inside edge — timber, the bails are flying.'])
+        : 'Shouldered arms to a straight one — bowled. Not the leave he was hoping for.');
       return endBall('W', 'BOWLED!', '#f55', ball.swung ? 'Missed a straight one' : 'Left a straight one!');
     }
     if (ball.z >= fielders[0].z - 0.15) {
@@ -579,6 +666,16 @@ function update(dt) {
       k.x = Math.max(-0.75, Math.min(0.85, ball.x * 0.85 + k.x * 0.15));
       keeperTake = { x: ball.x, y: ty, z: k.z - 0.15, t: 0 };
       if (!ball.swung && Math.random() < 0.4) quip(pick(["Good carry!", "Nothing doing.", "Right in the mitts!"]), k.x + 0.35, 1.35, k.z, 1300);
+      if (ball.swung) {
+        commentate(bowler.bw.kind === 'spin'
+          ? 'Beaten in the flight — cleanly collected by the keeper.'
+          : 'Play and a miss — zipped past the outside edge to the keeper.');
+      } else if (ball.bouncer) {
+        commentate('Sharp bouncer climbing past the shoulder, left well alone to the keeper.');
+      } else {
+        const lineTxt = ball.endX > 0.2 ? 'outside off' : ball.endX < -0.2 ? 'down leg' : 'past the stumps';
+        commentate(`Good carry through to the keeper — safely left alone ${lineTxt}.`);
+      }
       return endBall(0, ball.swung ? 'Missed it' : 'Left alone', '#aaa', 'Dot ball');
     }
   }
@@ -638,6 +735,7 @@ function headHit() {
   bowlerEmote = { type: 'shocked', t: 0 };
   quip(pick(["OH! RIGHT IN THE LID!", "CRACK!!", "OUCH!!"]), 1.05, 1.45, fielders[0].z, 360, '#ffe8e8', '#800');
   say('HEAD HIT!', '#ff4444', 'Straight bouncer to the helmet!', 900);
+  commentate('Ooh, sharp bouncer right at the grille — caught him flush on the helmet!');
 
   if (outcome === 'hitwicket') {
     after(260, () => {
@@ -650,6 +748,7 @@ function headHit() {
       addBloodPool(-0.24, 0.22, rand(0.46, 0.58), 1900);
       umpire = { pose: 'out', t: 0 };
       quip(pick(["HE'S FALLEN ON HIS STUMPS!", "HIT WICKET! CALL THE MEDIC!", "OUT & KNOCKED OUT!"]), 1.05, 1.45, fielders[0].z, 2100, '#ffe8e8', '#700');
+      commentate('Staggered back onto his own stumps after that blow — hit wicket. Dreadful bit of luck.');
       endBall('W', 'HIT WICKET!', '#f55', 'Hit in the head & fell onto the stumps!');
     });
   } else {
@@ -658,6 +757,7 @@ function headHit() {
       addBloodPool(-0.66, -0.80, rand(0.48, 0.62), 2000);
       umpire = { pose: 'medic', t: 0 };
       quip(pick(["GET THE PHYSIO!", "STRETCHER ON THE PITCH!", "HE'S SEEING STARS!"]), 1.05, 1.45, fielders[0].z, 2100, '#fff4d6', '#720');
+      commentate("A painful blow to the head — the physio is out, and he'll have to retire hurt.");
       endBall('RH', 'RETIRED HURT!', '#ff8844', 'Hit in the head • Concussion sub in');
     });
   }
@@ -731,6 +831,7 @@ function lbw() {
   quip('HOWZAT?!', -0.6, 2.0, bowler.z, 1000, '#ffe066', '#111');
   quip('HOWZAT?!', 0.35, 1.35, fielders[0].z, 1000, '#ffe066', '#111');
   say('HOWZAT?!', '#ffe066', 'Umpire is checking...', 1000);
+  commentate('Big shout from bowler and keeper — struck on the front pad, umpire having a long look...');
   buzz([15, 45, 15]);
 
   after(980, () => {
@@ -740,10 +841,12 @@ function lbw() {
       umpire = { pose: 'notout', t: 0 };
       bowlerEmote = { type: 'grumpy', t: 0 };
       quip(pick(["Close one!", "That was miles high!"]), 0.35, 1.35, fielders[0].z, 1400);
+      commentate(`Umpire shakes his head — not out. ${why}, according to Hawk-Eye.`);
       endBall(0, 'NOT OUT', '#9f9', why);
     } else {
       umpire = { pose: 'out', t: 0 };
       triggerShake(6, 220); buzz([40, 30, 60]);
+      commentate('Up goes the finger — trapped plumb in front, LBW.');
       endBall('W', 'LBW! OUT', '#f55', 'Plumb, hitting the stumps');
     }
   });
@@ -840,6 +943,19 @@ function updateHit(dt) {
         const sp = P(sx, 3.0, sz);
         if (sp && !caught) burst(sp.x, sp.y, '#f4b41a', 26, 0.0012);
       }
+      const shotNm = cricketShotName(swing, hb.ang, ball);
+      const corr = corridorName(hb.ang, hb.kind);
+      if (six) {
+        commentate(pick([
+          `Cleanly struck — a handsome ${shotNm} ${corr}, all the way for six.`,
+          `Out of the middle! That ${shotNm} sails ${corr} into the stands for six.`
+        ]));
+      } else {
+        commentate(pick([
+          `A lovely ${shotNm} ${corr} — races across the turf for four.`,
+          `Threaded neatly ${corr} with the ${shotNm}, four runs.`
+        ]));
+      }
       return endBall(six ? 6 : 4, six ? 'SIX!' : 'FOUR!', six ? '#ff0' : '#0ff', describe(), true);
     }
     // fielders: check closest intercept first for realistic catch priority
@@ -869,6 +985,13 @@ function updateHit(dt) {
         const title = screamer ? pick(['WHAT A SCREAMER!', 'BLINDER!']) : isBehind ? 'CAUGHT BEHIND!' : 'CAUGHT!';
         const sub = screamer ? `Diving catch by ${f.name}` : c.type === 'leap' ? `Leaping grab by ${f.name}` : c.type === 'low' ? `Low scoop by ${f.name}` : `by ${f.name}`;
         quip(screamer ? pick(["UNBELIEVABLE!", "SUPERMAN!!", "WHAT A GRAB!"]) : pick(["GOT HIM!", "EASY!", "IN THE BUCKET!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.75, c.iz, 1600);
+        const fn = posLabel(f.name);
+        if (screamer) commentate(`What a remarkable diving catch from ${fn}! Plucked right out of thin air.`);
+        else if (isBehind) commentate('Nick through to the keeper — caught behind! Clean take in the gloves.');
+        else if (c.type === 'low') commentate(`Low chance — ${fn} gets the fingers underneath it, cleanly taken.`);
+        else if (c.type === 'leap') commentate(`Edged high, and ${fn} leaps well to reel it in.`);
+        else if (f.close) commentate(`Popped up close to the bat — ${fn} makes no mistake. Sharp catch.`);
+        else commentate(`In the air... and ${fn} settles underneath it. Simple catch.`);
         return endBall('W', title, '#f55', sub, true);
       }
       f.dropped = true;
@@ -880,13 +1003,16 @@ function updateHit(dt) {
         if (hp) { burst(hp.x, hp.y, '#ff5a26', 16, 0.0006); burst(hp.x, hp.y, '#ffe066', 10, 0.0005); }
       }
       const parry = c.reachFrac > 0.62 && c.spd > 0.017;
+      const fn = posLabel(f.name);
       if (parry) {
         if (spiked) {
           say('SPIKED HIS FINGERS!', '#ff7043', f.name + ' jams his fingers & shakes it off!', 1600);
           quip(pick(["OW!! MY FINGERS!!", "AAAH! JAMMED IT!!", "STINGER!! OW OW OW!!", "NEED SOME ICE!!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.85, c.iz, 1900, '#ffe0d6', '#a00');
+          commentate(`Ouch — ${fn} has jammed his fingers on that one, shaking the hand out. That'll sting.`);
         } else {
           say('OFF THE FINGERTIPS!', '#fc6', f.name + ' gets a hand to it!', 1200);
           quip(pick(["So close!", "Just got fingertips!", "Almost had it!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.6, c.iz, 1400, '#fff4d6', '#520');
+          commentate(`Full stretch from ${fn}, just brushes the fingertips — half a chance goes begging.`);
         }
         hb.x = c.ix; hb.y = Math.max(0.12, c.iy); hb.z = c.iz;
         const defl = rand(-0.28, 0.28), co = Math.cos(defl), si = Math.sin(defl), keep = rand(0.45, 0.62);
@@ -896,9 +1022,11 @@ function updateHit(dt) {
         if (spiked) {
           say('SPIKED HIS FINGERS!', '#ff7043', f.name + ' jams his fingers & shakes it off!', 1600);
           quip(pick(["OW!! MY FINGERS!!", "AAAH! JAMMED IT!!", "STINGER!! OW OW OW!!", "NEED SOME ICE!!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.85, c.iz, 1900, '#ffe0d6', '#a00');
+          commentate(`Ouch — ${fn} has spiked his fingers there, shaking the hand out in pain.`);
         } else {
           say('DROPPED!', '#fc6', f.name + ' puts it down!', 1200);
           quip(pick(["Sun was in my eyes!", "Butterfingers!", "Too hot to handle!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.6, c.iz, 1400, '#fff4d6', '#520');
+          commentate(`Oh, ${fn} has put that down — he'll be disappointed with that one.`);
         }
         hb.vx *= 0.25; hb.vz *= 0.25; hb.vy = 0.002; hb.bounced = true;
       }
@@ -945,11 +1073,25 @@ function fieldBall(f) {
   const tReturn = phaseT + pickT + dur;
   runners.target = Math.max(0, Math.min(3, Math.floor((tReturn - RUN_START) / RUN_TIME)));
   if (hb.kind === 'block' && runners.target > 1) runners.target = 1;
-  hb.held = { fx: f.x, fz: f.z, tx: 0.3, tz, t: 0, pick: pickT, dur }; f.target = null;
+  hb.held = { fx: f.x, fz: f.z, tx: 0.3, tz, t: 0, pick: pickT, dur };
+  hb.fielder = f.name; hb.fielderRef = f;
+  f.target = null;
 }
 
 function finishRuns() {
   const r = runners.target;
+  const shotNm = cricketShotName(swing, hb.ang, ball);
+  const fn = posLabel(hb.fielder);
+  if (r === 0) {
+    if (hb.kind === 'block') commentate(`Solid ${shotNm} — ${fn} tidies up cleanly, no run.`);
+    else commentate(`${cap(shotNm)} straight to ${fn} — tidy stop, no run there.`);
+  } else {
+    const rTxt = r === 1 ? 'a quick single' : r === 2 ? 'two runs' : 'three well-run';
+    commentate(pick([
+      `${cap(fn)} gets across to cut off the ${shotNm} — ${rTxt} taken.`,
+      `Good ${shotNm} into the gap; ${fn} chases it down to keep them to ${r === 1 ? 'the single' : r}.`
+    ]));
+  }
   endBall(r, r === 0 ? (hb.kind === 'block' ? 'Solid block' : 'Fielded') : r + (r > 1 ? ' runs' : ' run'), r ? '#fff' : '#aaa', describe(), true);
 }
 
@@ -990,6 +1132,7 @@ function endBall(result, label, color, sub, keepCam) {
         milestones[m] = true;
         batEmote = { type: 'raise', m, t: 0 };
         sub = (sub ? sub + ' • ' : '') + (m === 50 ? 'FIFTY! RAISE THE BAT!' : `${m} UP! 👏`);
+        commentate(m === 50 ? 'Raises the bat to the pavilion — a very fine fifty, superbly constructed.' : `Brings up ${m} — building a handy little innings here.`);
         burst(W / 2, H * 0.42, '#ffe066', 40);
       }
     }
@@ -1832,8 +1975,9 @@ function drawFielder(f, i, isKeeperCam) {
   const col = isKeeper ? (isKeeperCam ? 'rgba(255,233,168,0.9)' : '#ffe9a8')
     : (isKeeperCam && f.z > 0.5) ? 'rgba(255,255,255,0.84)' : '#fff';
   const helmet = isKeeper || f.role === 'close' ? '#244' : null;
-  if (f.catchFx) return drawCatchPose(f, col, helmet, isKeeper);
-  if (f.close && !f.target) {
+  if (f.catchFx) {
+    drawCatchPose(f, col, helmet, isKeeper);
+  } else if (f.close && !f.target) {
     // Realistic crouching close-in ready stance (slips, gully, silly point, short leg)
     const x = f.x, z = f.z;
     const low = f.role === 'close' ? 0.56 : 0.44;
@@ -1844,9 +1988,26 @@ function drawFielder(f, i, isKeeperCam) {
       lh: [x - 0.16, 0.92 - low * 0.85, z + faceZ], rh: [x + 0.16, 0.92 - low * 0.85, z + faceZ]
     };
     figure(j, col, helmet);
-    return;
+  } else {
+    standing(f.x, f.z, col, f.target ? f.run + 1 : 0, isKeeper);
   }
-  standing(f.x, f.z, col, f.target ? f.run + 1 : 0, isKeeper);
+  // Subtle overhead position tag only for the fielder actively involved in the play
+  if (!isKeeperCam && (f.target || f.catchFx || (hb && hb.fielderRef === f))) {
+    const lx = f.catchFx ? f.catchFx.tx : f.x, lz = f.catchFx ? f.catchFx.tz : f.z;
+    const lp = P(lx, 0, lz);
+    if (lp) {
+      ctx.save();
+      ctx.font = 'bold 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+      const lbl = f.name.toUpperCase();
+      const tw = ctx.measureText(lbl).width + 10;
+      ctx.fillStyle = 'rgba(10,16,13,0.68)';
+      roundRect(lp.x - tw / 2, lp.y + 4, tw, 15, 5); ctx.fill();
+      ctx.fillStyle = '#f3efe2'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, lp.x, lp.y + 11.5);
+      ctx.restore();
+      ctx.textBaseline = 'alphabetic';
+    }
+  }
 }
 
 function drawKeeper() {
@@ -1988,7 +2149,7 @@ function drawHawkEyePills() {
   const k = Math.min(1, hawkEye.t / hawkEye.dur);
   const w = isPortrait ? Math.min(260, W - 40) : 250;
   const x = isPortrait ? (W - w) / 2 : W - safe.right - w - 14;
-  const y = isPortrait ? Math.max(safe.top + 96, padGeom().y - padGeom().r - 122) : H - safe.bottom - 122;
+  const y = isPortrait ? Math.max(safe.top + 140, padGeom().y - padGeom().r - 122) : H - safe.bottom - 160;
   ctx.fillStyle = 'rgba(8,14,26,0.84)'; roundRect(x, y, w, 108, 10); ctx.fill();
   ctx.strokeStyle = 'rgba(80,190,255,0.65)'; ctx.lineWidth = 1.5; ctx.stroke();
   text('HAWK-EYE TRACKING', x + w / 2, y + 20, 12, '#66ddff', 'center', false);
@@ -2002,6 +2163,59 @@ function drawHawkEyePills() {
     ctx.fillStyle = !show ? '#889' : (bad ? '#ff6b6b' : '#74f78d');
     ctx.fillText(show ? val : '...', x + w - 18, py + 14);
   });
+}
+
+function drawCommentary() {
+  if (!comm.text || state !== 'play' || paused || showHelp) return;
+  const alpha = Math.min(1, 0.25 + comm.age / 220);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const fs = isPortrait ? 12.5 : 13.5;
+  ctx.font = `italic ${fs}px Georgia, "Times New Roman", serif`;
+  const badgeW = 30;
+  const maxBoxW = isPortrait ? W - safe.left - safe.right - 16 : Math.min(640, W - safe.left - safe.right - 36);
+  const maxTextW = maxBoxW - badgeW - 24;
+
+  // Word-wrap up to 2 lines cleanly
+  const words = comm.text.split(' ');
+  const lines = [];
+  let cur = '';
+  for (const wd of words) {
+    const test = cur ? cur + ' ' + wd : wd;
+    if (ctx.measureText(test).width > maxTextW && cur) {
+      lines.push(cur); cur = wd;
+      if (lines.length === 2) break;
+    } else cur = test;
+  }
+  if (cur && lines.length < 2) lines.push(cur);
+
+  const textW = Math.max(...lines.map(l => ctx.measureText(l).width));
+  const boxW = isPortrait ? maxBoxW : Math.min(maxBoxW, Math.max(220, textW + badgeW + 26));
+  const lineH = isPortrait ? 15.5 : 17;
+  const boxH = lines.length * lineH + 12;
+  const bx = Math.round((W - boxW) / 2);
+  const by = isPortrait ? Math.round(safe.top + 88) : Math.round(H - safe.bottom - boxH - 8);
+
+  // Subtle dark broadcast caption bar with warm gold left accent
+  ctx.fillStyle = 'rgba(10, 16, 13, 0.72)';
+  roundRect(bx, by, boxW, boxH, 8); ctx.fill();
+  ctx.fillStyle = '#e2b93b';
+  roundRect(bx, by, 3.5, boxH, 2); ctx.fill();
+
+  // Tiny warm-gold "JM" radio badge
+  ctx.fillStyle = 'rgba(226, 185, 59, 0.2)';
+  roundRect(bx + 9, by + (boxH - 16) / 2, 22, 16, 4); ctx.fill();
+  ctx.font = 'bold 9.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+  ctx.fillStyle = '#e2b93b'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('JM', bx + 20, by + boxH / 2 + 0.5);
+
+  // Calm editorial commentary text
+  ctx.font = `italic ${fs}px Georgia, "Times New Roman", serif`;
+  ctx.fillStyle = '#f3efe2'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  const startY = by + boxH / 2 - ((lines.length - 1) * lineH) / 2;
+  lines.forEach((ln, i) => ctx.fillText(ln, bx + badgeW + 10, startY + i * lineH, maxTextW));
+  ctx.restore();
+  ctx.textBaseline = 'alphabetic';
 }
 
 function drawHUD() {
@@ -2046,6 +2260,7 @@ function drawHUD() {
   drawHelpIconButton();
   drawHintButton();
   drawPauseButton();
+  drawCommentary();
   drawHintBox();
   drawHawkEyePills();
 
@@ -2102,8 +2317,8 @@ function drawHintBox() {
   const maxW = W - safe.left - safe.right - 20;
   const w = Math.min(maxW, Math.max(...hint.lines.map(l => ctx.measureText(l[0]).width)) + 24);
   const bx = isPortrait ? (W - w) / 2 : safe.left + 10;
-  const padTop = isPortrait ? padGeom().y - padGeom().r - 68 : H - safe.bottom - 68;
-  const by = Math.max(safe.top + 92, padTop);
+  const padTop = isPortrait ? padGeom().y - padGeom().r - 68 : H - safe.bottom - 108;
+  const by = Math.max(safe.top + 138, padTop);
   ctx.fillStyle = 'rgba(0,0,0,0.72)'; roundRect(bx, by, w, 54, 8); ctx.fill();
   ctx.textAlign = 'left';
   hint.lines.forEach((l, i) => { ctx.fillStyle = l[1]; ctx.fillText(l[0], bx + 12, by + 22 + i * 22, w - 24); });
