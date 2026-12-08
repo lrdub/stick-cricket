@@ -92,7 +92,7 @@ function fit() {
 const OVERS = 3, WICKETS = 3;
 const FIELD_C = -10, ROPE_R = 62;
 const GRAV = 1.4e-5, ROLL = 6e-6, THROW = 0.016, RUN_TIME = 1600, RUN_START = 250, FIELDER_SPEED = 0.0062, REACT = 450;
-const BAT_Z = -0.95, PAD_Z = -1.1, TIMING_Z = -1.55, STUMP_HALF = 0.115 + 0.036, STUMP_H = 0.71;
+const BAT_Z = -0.95, PAD_Z = -1.1, HEAD_Z = -1.12, TIMING_Z = -1.55, STUMP_HALF = 0.115 + 0.036, STUMP_H = 0.71;
 const BX = -0.12, BZ = -1.15; // batsman body position
 
 const PACE1 = { name: 'Jimmy Anders', type: 'MEDIUM-FAST SWING', kind: 'pace', speed: [0.020, 0.024], from: -29, turn: 0.012, swing: true };
@@ -101,9 +101,9 @@ const SPINNERS = [
   { name: 'Ravi Spinwell', type: 'OFF-SPIN', kind: 'spin', speed: [0.0145, 0.017], from: -24, turn: -0.075 },
   { name: 'Shane Twirl', type: 'LEG-SPIN', kind: 'spin', speed: [0.014, 0.0165], from: -24, turn: 0.075 }];
 const FIELDS = {
-  pace: [['Keeper', 0, 1.8, 1.6], ['1st slip', 1.0, 2.3, 1.2], ['2nd slip', 2.0, 2.1, 1.2], ['Gully', 4.6, 0.8, 1.2],
+  pace: [['Keeper', 0.1, 1.8, 1.45, 'keeper'], ['1st slip', 1.15, 2.2, 1.25, 'slip'], ['2nd slip', 2.2, 2.0, 1.25, 'slip'], ['Gully', 4.4, 0.6, 1.3, 'gully'],
          ['Point', 22, -4], ['Cover', 19, -19], ['Mid-off', 8, -40], ['Mid-on', -8, -40], ['Midwicket', -21, -16], ['Fine leg', -24, 15]],
-  spin: [['Keeper', 0, 0.9, 1.5], ['Slip', 0.9, 1.6, 1.2], ['Silly point', 2.6, -3.6, 0.7], ['Short leg', -2.6, -3.4, 0.7],
+  spin: [['Keeper', 0.1, 0.9, 1.35, 'keeper'], ['Slip', 1.05, 1.65, 1.2, 'slip'], ['Silly point', 2.6, -3.5, 0.95, 'close'], ['Short leg', -2.6, -3.3, 0.95, 'close'],
          ['Point', 17, -3], ['Cover', 15, -15], ['Mid-off', 6, -31], ['Mid-on', -6, -31], ['Midwicket', -15, -14], ['Square leg', -18, -1]]
 };
 const TOL = [0.88, 0.8, 0.62]; // timing windows shrink each over
@@ -129,6 +129,7 @@ let hitStop = 0, shake = { t: 0, dur: 1, mag: 0 };
 let ballTrail = [], crowdCheer = 0, hawkEye = null, spectatorFx = null;
 let umpire = { pose: 'idle', t: 0 };
 let bubbles = [], pigeon = null, streaker = null, duck = null;
+let headHitFx = null, bloodPools = [], bloodDrops = [], keeperTake = null;
 let sixStreak = 0, bowlerEmote = null, batEmote = null, milestones = {}, seenPigeon = false, seenStreaker = false;
 let drag = null;
 
@@ -185,9 +186,17 @@ function updateUI() {
 function inRect(x, y, r, pad = 4) { return x >= r.x - pad && x <= r.x + r.w + pad && y >= r.y - pad && y <= r.y + r.h + pad; }
 
 // ===================== match & ball setup =====================
+function makeFielders(kind) {
+  return FIELDS[kind].map(([name, x, z, reach, role]) => ({
+    name, x, z, hx: x, hz: z, reach: reach || 1.4,
+    role: role || 'outfield', close: !!role || Math.hypot(x, z) < 5,
+    target: null, run: 0, dropped: false, catchFx: null
+  }));
+}
+
 function setupPreview() {
   bowlerOf = [PACE1, SPINNERS[0], PACE2];
-  fielders = FIELDS.pace.map(([name, x, z, reach]) => ({ name, x, z, hx: x, hz: z, reach: reach || 1.4, close: !!reach || Math.hypot(x, z) < 5, target: null, run: 0 }));
+  fielders = makeFielders('pace');
   bowler = { z: -24, t: 0, released: false, bw: PACE1 };
   runners = { s: 0, target: null };
   ball = { active: false, done: false, x: -0.6, y: 2.2, z: -19.3, bounceZ: -5, bounceX: 0, endX: 0, endY: 0.5, len: 'GOOD', bounced: false, over: 0 };
@@ -199,6 +208,7 @@ function newInnings() {
   timers = []; particles = []; bubbles = []; msgTimer = 0;
   sixStreak = 0; bowlerEmote = null; batEmote = null; milestones = {};
   seenPigeon = false; seenStreaker = false; streaker = null; duck = null;
+  headHitFx = null; bloodPools = []; bloodDrops = []; keeperTake = null;
   showHelp = false; paused = false;
   state = 'play'; newBall();
 }
@@ -218,10 +228,11 @@ function newBall() {
   }
   cam = KEEPER_CAM; stumpsHit = null; aimFx = null; hb = null;
   hawkEye = null; spectatorFx = null; ballTrail = []; duck = null;
+  headHitFx = null; bloodDrops = []; keeperTake = null;
   umpire = { pose: 'idle', t: 0 };
   bowlerEmote = sixStreak >= 2 ? { type: 'grumpy', t: 0 } : null;
   if (sixStreak >= 2) quip(pick(["I'm telling the captain.", "Can I bowl underarm?", "This pitch is a road!"]), -0.6, 1.9, -22, 2200, '#ffe8e8', '#700');
-  fielders = FIELDS[bw.kind].map(([name, x, z, reach]) => ({ name, x, z, hx: x, hz: z, reach: reach || 1.4, close: !!reach || Math.hypot(x, z) < 5, target: null, run: 0 }));
+  fielders = makeFielders(bw.kind);
   bowler = { z: bw.from, t: 0, released: false, bw };
   runners = { s: 0, target: null };
   // Rare pitch pigeon (~22% chance, guaranteed by ball 4 if unseen)
@@ -234,13 +245,16 @@ function newBall() {
   const r = Math.random(), len = r < 0.3 ? 'FULL' : r < 0.65 ? 'GOOD' : 'SHORT';
   const line = ['OFF', 'MIDDLE', 'LEG'][Math.floor(Math.random() * 3)];
   const bounceZ = { FULL: rand(-2.7, -1.7), GOOD: rand(-6.5, -4.5), SHORT: rand(-11, -8.5) }[len];
-  let endY = { FULL: rand(0.2, 0.5), GOOD: rand(0.42, 0.66), SHORT: rand(0.95, 1.45) }[len];
+  const isBouncer = bw.kind === 'pace' && len === 'SHORT' && Math.random() < (bw === PACE2 ? 0.75 : 0.55);
+  let endY = isBouncer
+    ? rand(1.62, 1.84)
+    : { FULL: rand(0.2, 0.5), GOOD: rand(0.42, 0.66), SHORT: rand(0.95, 1.36) }[len];
   if (bw.kind === 'spin') endY = Math.min(endY, rand(0.45, 0.7));
   const endX = { OFF: rand(0.33, 0.6), MIDDLE: rand(-0.08, 0.08), LEG: rand(-0.6, -0.33) }[line];
   const turn = bw.kind === 'spin' ? bw.turn * rand(0.7, 1.3) : rand(-bw.turn, bw.turn);
   const bounceX = endX - turn * (0 - bounceZ);
   ball = { active: false, done: false, over, x: -0.6, y: 2.2, z: -19.3, rx: -0.6, ry: 2.2, rz: -19.3, speed: rand(...bw.speed) + over * 0.001,
-           bounceZ, bounceX, endX, endY, len, bounced: false, padChecked: false, swung: false, lastDtRaw: 0,
+           bounceZ, bounceX, endX, endY, len, bouncer: isBouncer, bounced: false, padChecked: false, headChecked: false, swung: false, lastDtRaw: 0,
            loop: bw.kind === 'spin' ? rand(0.35, 0.6) : 0.08, swing: 0, swingName: '' };
   if (bw.swing && Math.random() < 0.65) { // the medium-fast bowler swings most balls, both ways
     const out = Math.random() < 0.55; ball.swing = (out ? 1 : -1) * rand(0.22, 0.42); ball.swingName = out ? 'outswinger' : 'inswinger';
@@ -278,7 +292,8 @@ function naturalAngles(x, len) {
 // ----- coaching hints -----
 function ballDesc(x, len) {
   const side = x > 0.22 ? 'outside off' : x < -0.18 ? 'on your pads' : 'on the stumps';
-  return { FULL: 'Full ball', GOOD: 'Good length', SHORT: 'Short ball' }[len] + ' ' + side;
+  const lbl = (ball && ball.bouncer) ? 'Head-high bouncer' : { FULL: 'Full ball', GOOD: 'Good length', SHORT: 'Short ball' }[len];
+  return lbl + ' ' + side;
 }
 function shotAdvice(a) {
   if (Math.abs(a) > 2.2) return a > 0 ? 'late cut (down-right)' : 'leg glance (down-left)';
@@ -310,7 +325,7 @@ function shotHint(opt) {
 
 // called on tap/swipe: { block: true } or { ang }
 function swingAt(opt) {
-  if (state !== 'play' || paused || showHelp || swing || phase === 'hit' || phase === 'dead' || phase === 'appeal') return;
+  if (state !== 'play' || paused || showHelp || swing || phase === 'hit' || phase === 'dead' || phase === 'appeal' || phase === 'headhit') return;
   const tol = TOL[Math.floor(balls / 6)];
   swing = { t: 0, type: opt.block ? 'block' : shotType(opt.ang), ang: opt.ang };
   if (!ball.active) { buzz([6]); return; } // practice swing during run-up (resets cleanly)
@@ -352,7 +367,7 @@ function swingAt(opt) {
     else if (err < 40 * tol && q === 0) { kind = 'loft'; h = rand(0.033, 0.037); vy = rand(0.016, 0.02); }
     else if (err < 75 * tol) { kind = q === 2 ? 'skied' : 'strong'; [h, vy] = q === 2 ? [0.016, rand(0.011, 0.014)] : [rand(0.027, 0.032), 0.002]; }
     else if (err < 110 * tol) { kind = q === 2 ? 'skied' : 'ok'; [h, vy] = q === 2 ? [0.013, rand(0.011, 0.014)] : [rand(0.015, 0.021), 0.0015]; }
-    else { kind = 'edge'; ang = opt.ang >= 0 ? rand(2.65, 3.1) : rand(-3.0, -2.5); h = rand(0.012, 0.02); vy = rand(-0.005, 0.004); }
+    else { kind = 'edge'; ang = opt.ang >= 0 ? rand(2.35, 3.12) : rand(-3.05, -2.55); h = rand(0.012, 0.021); vy = bowler.bw.kind === 'pace' ? rand(-0.0018, 0.0042) : rand(-0.002, 0.003); }
     swing.q = q;
   }
   hb = { x: hx, y: hy, z: hz, vx: Math.sin(ang) * h, vz: -Math.cos(ang) * h, vy, bounced: false, held: null, kind, t: 0 };
@@ -432,6 +447,21 @@ function update(dt) {
   ballTrail.forEach(p => p.life -= dt);
   ballTrail = ballTrail.filter(p => p.life > 0);
   if (stumpsHit) stumpsHit.t += dt;
+  for (const pool of bloodPools) {
+    if (pool.t < pool.dur) {
+      pool.t = Math.min(pool.dur, pool.t + dt);
+      const k = pool.t / pool.dur;
+      pool.r = 0.02 + (pool.maxR - 0.02) * (1 - (1 - k) * (1 - k));
+    }
+  }
+  for (const d of bloodDrops) {
+    d.x += d.vx * dt; d.z += d.vz * dt; d.y += d.vy * dt; d.vy -= GRAV * 0.9 * dt;
+    if (d.y <= 0.005) { d.y = 0.005; d.done = true; }
+  }
+  bloodDrops = bloodDrops.filter(d => !d.done);
+  if (headHitFx) updateHeadHit(dt);
+  if (keeperTake) keeperTake.t += dt;
+  if (fielders) for (const f of fielders) if (f.catchFx) f.catchFx.t += dt;
 
   // Pigeon chaos
   if (pigeon) {
@@ -493,6 +523,18 @@ function update(dt) {
     Object.assign(ball, ballPos(ball.z));
     ballTrail.push({ x: ball.x, y: ball.y, z: ball.z, life: 160, max: 160, color: ball.swing ? '#ffaa88' : '#ff6666' });
     if (ball.z > ball.bounceZ) ball.bounced = true;
+    // Keeper tracks the line of the ball smoothly during delivery
+    if (fielders && fielders[0] && ball.z > -12) {
+      const k = fielders[0], targetX = Math.max(-0.68, Math.min(0.78, ball.x));
+      k.x += (targetX - k.x) * Math.min(1, dt * 0.011);
+    }
+    // Head-height straight bouncer impact (missed or not played)
+    if (!ball.headChecked && ball.z >= HEAD_Z) {
+      ball.headChecked = true;
+      if (ball.y >= 1.38 && ball.y <= 1.82 && ball.x > -0.22 && ball.x < 0.15) {
+        return headHit();
+      }
+    }
     // pads (LBW check)
     if (!ball.padChecked && ball.z >= PAD_Z) {
       ball.padChecked = true;
@@ -508,14 +550,127 @@ function update(dt) {
       quip(ball.swung ? pick(["Fresh air!", "Timber!!", "Cleaned him up!"]) : pick(["Brilliant leave, mate.", "Left a straight one!"]), 0.35, 1.3, fielders[0].z, 1900);
       return endBall('W', 'BOWLED!', '#f55', ball.swung ? 'Missed a straight one' : 'Left a straight one!');
     }
-    if (ball.z >= fielders[0].z - 0.2) {
+    if (ball.z >= fielders[0].z - 0.15) {
       ball.active = false;
-      if (!ball.swung && Math.random() < 0.4) quip(pick(["Good carry!", "Nothing doing."]), 0.35, 1.3, fielders[0].z, 1300);
+      const k = fielders[0];
+      const ty = Math.max(0.22, Math.min(1.85, ball.y));
+      k.x = Math.max(-0.75, Math.min(0.85, ball.x * 0.85 + k.x * 0.15));
+      keeperTake = { x: ball.x, y: ty, z: k.z - 0.15, t: 0 };
+      if (!ball.swung && Math.random() < 0.4) quip(pick(["Good carry!", "Nothing doing.", "Right in the mitts!"]), k.x + 0.35, 1.35, k.z, 1300);
       return endBall(0, ball.swung ? 'Missed it' : 'Left alone', '#aaa', 'Dot ball');
     }
   }
 
   if (phase === 'hit') updateHit(dt);
+}
+
+function addBloodPool(x, z, maxR, dur = 1800) {
+  const lobes = [];
+  const N = 14;
+  for (let i = 0; i < N; i++) lobes.push([i / N * Math.PI * 2, rand(0.76, 1.24)]);
+  const specks = [];
+  const sc = 5 + Math.floor(Math.random() * 4);
+  for (let i = 0; i < sc; i++) {
+    const a = rand(0, Math.PI * 2), dist = rand(0.95, 1.55);
+    specks.push([Math.cos(a) * dist, Math.sin(a) * dist, rand(0.02, 0.055)]);
+  }
+  bloodPools.push({ x, z, r: 0.02, maxR, t: 0, dur, age: 0, lobes, specks });
+}
+
+function spawnBloodDrops(x, y, z, count, spread = 0.0022) {
+  for (let i = 0; i < count; i++) {
+    bloodDrops.push({
+      x: x + rand(-0.06, 0.06), y: y + rand(-0.05, 0.05), z: z + rand(-0.05, 0.05),
+      vx: rand(-spread, spread), vy: rand(-0.0005, spread * 1.15), vz: rand(-spread, spread),
+      r: rand(0.014, 0.032), done: false
+    });
+  }
+}
+
+function batsmanHeadPos() {
+  if (!headHitFx) return [BX + 0.07, 1.58, BZ - 0.05];
+  const j = headHitPose(headHitFx);
+  return j.head;
+}
+
+function headHit() {
+  ball.active = false;
+  phase = 'headhit'; phaseT = 0;
+  const outcome = Math.random() < 0.5 ? 'hitwicket' : 'retired';
+  const hx = BX + 0.07, hy = 1.58, hz = BZ - 0.05;
+  hitStop = 65; triggerShake(11, 380); buzz([60, 35, 90]);
+  const hp = P(hx, hy, hz);
+  if (hp) {
+    burst(hp.x, hp.y, '#c80815', 30, 0.0011);
+    burst(hp.x, hp.y, '#7a0208', 18, 0.0013);
+    burst(hp.x, hp.y, '#fff', 10, 0.0006);
+  }
+  spawnBloodDrops(hx, hy, hz, 22, 0.0026);
+  addBloodPool(hx, hz + 0.06, rand(0.18, 0.25), 900);
+  headHitFx = {
+    outcome, t: 0, stumpsDone: false, bleedT: 0, sortZ: BZ,
+    helmet: { x: hx, y: hy + 0.04, z: hz, vx: rand(-0.0016, 0.0016), vy: 0.0036, vz: rand(0.0012, 0.0024), rot: 0, vrot: rand(-0.012, 0.012) },
+    bat: { x: BX + 0.16, y: 1.02, z: BZ, vx: rand(0.0015, 0.0028), vy: 0.0022, vz: rand(-0.001, 0.0012), ang: 0.4, vang: rand(0.006, 0.011) },
+    ball: { x: ball.x, y: ball.y, z: ball.z, vx: rand(-0.0035, 0.0035), vy: rand(0.0032, 0.0052), vz: rand(-0.004, -0.0015), bounced: false }
+  };
+  bowlerEmote = { type: 'shocked', t: 0 };
+  quip(pick(["OH! RIGHT IN THE LID!", "CRACK!!", "OUCH!!"]), 1.05, 1.45, fielders[0].z, 360, '#ffe8e8', '#800');
+  say('HEAD HIT!', '#ff4444', 'Straight bouncer to the helmet!', 900);
+
+  if (outcome === 'hitwicket') {
+    after(260, () => {
+      if (!headHitFx) return;
+      stumpsHit = { t: 0 };
+      headHitFx.stumpsDone = true;
+      headHitFx.sortZ = 0.08;
+      triggerShake(8.5, 280); buzz([40, 30, 60]);
+      const sp = P(0, STUMP_H, 0); if (sp) burst(sp.x, sp.y, '#fa0', 30);
+      addBloodPool(-0.24, 0.22, rand(0.46, 0.58), 1900);
+      umpire = { pose: 'out', t: 0 };
+      quip(pick(["HE'S FALLEN ON HIS STUMPS!", "HIT WICKET! CALL THE MEDIC!", "OUT & KNOCKED OUT!"]), 1.05, 1.45, fielders[0].z, 2100, '#ffe8e8', '#700');
+      endBall('W', 'HIT WICKET!', '#f55', 'Hit in the head & fell onto the stumps!');
+    });
+  } else {
+    after(440, () => {
+      if (!headHitFx) return;
+      addBloodPool(-0.66, -0.80, rand(0.48, 0.62), 2000);
+      umpire = { pose: 'medic', t: 0 };
+      quip(pick(["GET THE PHYSIO!", "STRETCHER ON THE PITCH!", "HE'S SEEING STARS!"]), 1.05, 1.45, fielders[0].z, 2100, '#fff4d6', '#720');
+      endBall('RH', 'RETIRED HURT!', '#ff8844', 'Hit in the head • Concussion sub in');
+    });
+  }
+}
+
+function updateHeadHit(dt) {
+  headHitFx.t += dt;
+  headHitFx.bleedT += dt;
+  if (headHitFx.ball) stepBall(headHitFx.ball, dt);
+  // Flying helmet physics
+  const hm = headHitFx.helmet;
+  if (hm) {
+    hm.x += hm.vx * dt; hm.z += hm.vz * dt; hm.y += hm.vy * dt; hm.vy -= GRAV * dt; hm.rot += hm.vrot * dt;
+    if (hm.y < 0.08) {
+      hm.y = 0.08;
+      if (hm.vy < -0.0012) { hm.vy = -hm.vy * 0.32; hm.vx *= 0.6; hm.vz *= 0.6; hm.vrot *= 0.55; }
+      else { hm.vy = 0; hm.vx *= 0.85; hm.vz *= 0.85; hm.vrot *= 0.8; }
+    }
+  }
+  // Dropped bat physics
+  const bt = headHitFx.bat;
+  if (bt) {
+    bt.x += bt.vx * dt; bt.z += bt.vz * dt; bt.y += bt.vy * dt; bt.vy -= GRAV * dt; bt.ang += bt.vang * dt;
+    if (bt.y < 0.06) {
+      bt.y = 0.06;
+      if (bt.vy < -0.001) { bt.vy = -bt.vy * 0.25; bt.vx *= 0.55; bt.vz *= 0.55; bt.vang *= 0.5; }
+      else { bt.vy = 0; bt.vx *= 0.82; bt.vz *= 0.82; bt.vang *= 0.78; }
+    }
+  }
+  // Ongoing blood leaking from head onto the pitch
+  if (headHitFx.t < 2100 && headHitFx.bleedT >= 65) {
+    headHitFx.bleedT = 0;
+    const h = batsmanHeadPos();
+    spawnBloodDrops(h[0], Math.max(0.06, h[1] - 0.04), h[2], 2, 0.0009);
+  }
 }
 
 function lbw() {
@@ -572,8 +727,63 @@ function lbw() {
   });
 }
 
+function tryFielderCatch(f, px, py, pz, dt) {
+  if (hb.bounced || f.dropped || (hb.kind === 'ramp' && hb.t < 320)) return null;
+  // Closest point on 3D segment (prev -> cur) to fielder (f.x, f.z) to prevent tunneling
+  const sx = hb.x - px, sz = hb.z - pz, seg2 = sx * sx + sz * sz;
+  const tLine = seg2 > 1e-8 ? ((f.x - px) * sx + (f.z - pz) * sz) / seg2 : 1;
+  // Wait for closest approach if ball is still heading straight toward fielder (unless it's about to bounce in front!)
+  if (tLine > 1.05 && !(hb.y < 0.22 && hb.vy < 0)) return null;
+  const u = Math.max(0, Math.min(1, tLine));
+  const ix = px + sx * u, iy = py + (hb.y - py) * u, iz = pz + sz * u;
+  const flightT = Math.max(0, hb.t - dt * (1 - u));
+  const maxH = f.role === 'keeper' ? 2.25 : 2.12;
+  if (iy < 0.06 || iy > maxH) return null;
+
+  const d = Math.hypot(ix - f.x, iz - f.z);
+  const spd = Math.hypot(hb.vx, hb.vz, hb.vy);
+
+  // Height-adjusted horizontal reach (can't dive 1.5m sideways AND leap 2m high simultaneously)
+  let hScale = 1;
+  if (iy > 1.55) hScale = Math.max(0.52, 1 - (iy - 1.55) * 0.65);
+  else if (iy < 0.35) hScale = Math.max(0.72, 0.72 + (iy / 0.35) * 0.28);
+
+  // Close-in reaction envelope: fast rockets arriving inside human reaction window only catchable near the body
+  let reactScale = 1;
+  if (f.close) {
+    const reactMs = f.role === 'keeper' ? 120 : f.role === 'slip' ? 145 : 185;
+    if (flightT < reactMs && spd > 0.017) {
+      const ratio = Math.max(0, flightT / reactMs);
+      const k = Math.max(0.25, ratio * Math.sqrt(ratio));
+      reactScale = k + (1 - k) * Math.max(0, 1 - (spd - 0.017) / 0.016);
+    }
+  }
+  const effReach = f.reach * hScale * reactScale;
+  if (d > effReach) return null;
+
+  // Dynamic catch probability based on reach stretch, height, ball speed, reaction time, and gloves
+  const reachFrac = d / Math.max(0.15, effReach);
+  let prob;
+  if (reachFrac < 0.42) prob = f.role === 'keeper' ? 0.94 : f.role === 'outfield' ? 0.92 : f.role === 'slip' ? 0.87 : 0.80;
+  else if (reachFrac < 0.76) prob = 0.74 - (reachFrac - 0.42) * 0.82;
+  else prob = 0.45 - (reachFrac - 0.76) * 0.95;
+
+  if (iy < 0.35) prob -= 0.14;
+  else if (iy > 1.72) prob -= 0.15;
+  if (spd > 0.025) prob -= 0.20;
+  else if (spd < 0.016) prob += 0.08;
+  if (f.close && flightT < 165) prob -= 0.15;
+  if (f.role === 'keeper') prob += 0.07;
+  prob = Math.max(0.12, Math.min(0.96, prob));
+
+  const type = reachFrac > 0.52 ? 'dive' : iy > 1.58 ? 'leap' : iy < 0.40 ? 'low' : 'clean';
+  const caught = Math.random() < prob;
+  return { ix, iy, iz, d, reachFrac, spd, type, caught };
+}
+
 function updateHit(dt) {
-  if (phaseT > 350 && cam === KEEPER_CAM) cam = sky;
+  const inCordon = hb && hb.z > -4.8 && hb.z < 3.8 && Math.abs(hb.x) < 5.5 && !hb.bounced && (hb.kind === 'edge' || hb.vz > -0.002);
+  if (phaseT > (inCordon ? 720 : 350) && cam === KEEPER_CAM) cam = sky;
   if (phaseT > RUN_START && hb.kind !== 'block' || runners.target !== null || phaseT > 900) {
     const goal = runners.target !== null ? runners.target : 3;
     const step = dt / RUN_TIME;
@@ -587,6 +797,7 @@ function updateHit(dt) {
     hb.y = h.t < (h.pick || 0) ? 0.5 + 0.7 * Math.min(1, h.t / (h.pick || 1)) : 1.2 + Math.sin(k * Math.PI) * loop;
     if (k >= 1 && runners.s === runners.target && !hb.ended) { hb.ended = true; finishRuns(); }
   } else {
+    const prevX = hb.x, prevY = hb.y, prevZ = hb.z;
     stepBall(hb, dt); hb.t += dt;
     const trailCol = (hb.kind === 'loft' || hb.kind === 'ramp') ? '#ffe066' : hb.kind === 'strong' ? '#ffffff' : '#dddddd';
     ballTrail.push({ x: hb.x, y: hb.y, z: hb.z, life: hb.kind === 'loft' || hb.kind === 'ramp' ? 380 : 220, max: hb.kind === 'loft' || hb.kind === 'ramp' ? 380 : 220, color: trailCol });
@@ -609,25 +820,59 @@ function updateHit(dt) {
       }
       return endBall(six ? 6 : 4, six ? 'SIX!' : 'FOUR!', six ? '#ff0' : '#0ff', describe(), true);
     }
-    // fielders
-    for (const f of fielders) {
-      const d = Math.hypot(hb.x - f.x, hb.z - f.z);
-      if (!hb.bounced && hb.y < 2.4 && d < f.reach && !f.dropped && !(hb.kind === 'ramp' && hb.t < 320)) {
-        if (Math.random() < (f.close ? (Math.hypot(f.x, f.z) > 3 ? 0.55 : 0.78) : 0.9)) {
-          hb.held = { fx: hb.x, fz: hb.z, tx: f.x, tz: f.z, t: 0, dur: 1 }; hb.ended = true; f.target = null;
-          umpire = { pose: 'out', t: 0 }; crowdCheer = 1400; buzz([35, 30, 50]);
-          quip(pick(["GOT HIM!", "EASY!", "IN THE BUCKET!"]), f.x, 1.9, f.z, 1500);
-          return endBall('W', 'CAUGHT!', '#f55', 'by ' + f.name, true);
-        }
-        f.dropped = true; say('DROPPED!', '#fc6', f.name + ' puts it down', 1200);
-        quip(pick(["Sun was in my eyes!", "Butterfingers!", "Too hot to handle!"]), f.x, 1.9, f.z, 1500, '#fff4d6', '#520');
-        hb.vx *= 0.25; hb.vz *= 0.25; hb.vy = 0.001; hb.bounced = true; chooseChaser();
+    // fielders: check closest intercept first for realistic catch priority
+    let bestCatch = null, bestF = null;
+    if (!hb.bounced) {
+      for (const f of fielders) {
+        const res = tryFielderCatch(f, prevX, prevY, prevZ, dt);
+        if (res && (!bestCatch || res.d < bestCatch.d)) { bestCatch = res; bestF = f; }
       }
+    }
+    if (bestCatch && bestF) {
+      const f = bestF, c = bestCatch;
+      f.catchFx = { type: c.type, sx: f.x, sz: f.z, tx: c.ix, ty: c.iy, tz: c.iz, dx: c.ix - f.x, t: 0, caught: c.caught, dropped: !c.caught };
+      if (c.type === 'dive') {
+        const tp = P(c.ix, 0.1, c.iz);
+        if (tp) burst(tp.x, tp.y, '#7ec850', 14, 0.0009);
+      }
+      if (c.caught) {
+        hb.x = c.ix; hb.y = c.iy; hb.z = c.iz;
+        hb.caughtBy = f; hb.ended = true; f.target = null;
+        umpire = { pose: 'out', t: 0 };
+        const screamer = c.type === 'dive';
+        crowdCheer = screamer ? 2200 : 1400;
+        if (screamer) { hitStop = 38; triggerShake(5, 200); buzz([45, 25, 65]); }
+        else buzz([35, 30, 50]);
+        const isBehind = f.role === 'keeper' && hb.kind === 'edge';
+        const title = screamer ? pick(['WHAT A SCREAMER!', 'BLINDER!']) : isBehind ? 'CAUGHT BEHIND!' : 'CAUGHT!';
+        const sub = screamer ? `Diving catch by ${f.name}` : c.type === 'leap' ? `Leaping grab by ${f.name}` : c.type === 'low' ? `Low scoop by ${f.name}` : `by ${f.name}`;
+        quip(screamer ? pick(["UNBELIEVABLE!", "SUPERMAN!!", "WHAT A GRAB!"]) : pick(["GOT HIM!", "EASY!", "IN THE BUCKET!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.75, c.iz, 1600);
+        return endBall('W', title, '#f55', sub, true);
+      }
+      f.dropped = true;
+      const parry = c.reachFrac > 0.62 && c.spd > 0.017;
+      if (parry) {
+        say('OFF THE FINGERTIPS!', '#fc6', f.name + ' gets a hand to it!', 1200);
+        quip(pick(["So close!", "Just got fingertips!", "Almost had it!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.6, c.iz, 1400, '#fff4d6', '#520');
+        hb.x = c.ix; hb.y = Math.max(0.12, c.iy); hb.z = c.iz;
+        const defl = rand(-0.28, 0.28), co = Math.cos(defl), si = Math.sin(defl), keep = rand(0.45, 0.62);
+        const nvx = (hb.vx * co - hb.vz * si) * keep, nvz = (hb.vx * si + hb.vz * co) * keep;
+        hb.vx = nvx; hb.vz = nvz; hb.vy = rand(-0.001, 0.003); hb.bounced = true;
+      } else {
+        say('DROPPED!', '#fc6', f.name + ' puts it down!', 1200);
+        quip(pick(["Sun was in my eyes!", "Butterfingers!", "Too hot to handle!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.6, c.iz, 1400, '#fff4d6', '#520');
+        hb.vx *= 0.25; hb.vz *= 0.25; hb.vy = 0.002; hb.bounced = true;
+      }
+      chooseChaser();
+    }
+    for (const f of fielders) {
+      if (f.catchFx && f.catchFx.t < 550) continue;
+      const d = Math.hypot(hb.x - f.x, hb.z - f.z);
       if (hb.bounced && hb.y < 1.2 && d < Math.min(f.reach, 1.2)) return fieldBall(f);
     }
   }
   for (const f of fielders) {
-    if (!f.target) continue;
+    if (!f.target || f.catchFx) continue;
     const dx = f.target.x - f.x, dz = f.target.z - f.z, d = Math.hypot(dx, dz);
     if (phaseT < (f.close ? 120 : REACT)) continue;
     if (d > 0.05) { const m = Math.min(d, FIELDER_SPEED * dt); f.x += dx / d * m; f.z += dz / d * m; f.run += dt; }
@@ -660,18 +905,24 @@ function describe() {
 
 function endBall(result, label, color, sub, keepCam) {
   if (phase === 'dead') return;
-  if (!ball.swung && !hint) hint = { lines: [['You left it', '#ccc'], shotHint(null)] };
+  if (!ball.swung && !hint) {
+    hint = headHitFx
+      ? { lines: [['Took a straight bouncer on the head!', '#f77'], ['Straight bouncer: pull (left) or ramp (down)!', '#fc6']] }
+      : { lines: [['You left it', '#ccc'], shotHint(null)] };
+  }
   phase = 'dead'; ball.done = true;
   balls++;
   const prevScore = score;
   if (result === 'W') {
     wickets++; sixStreak = 0;
-    bowlerEmote = { type: 'airplane', t: 0 };
+    if (!headHitFx) bowlerEmote = { type: 'airplane', t: 0 };
     if (score === 0) {
-      sub = 'OUT FOR A DUCK! 🦆';
+      sub = headHitFx ? 'Hit in the head • OUT FOR A DUCK! 🦆' : 'OUT FOR A DUCK! 🦆';
       duck = { x: -2.2, z: -2.4, t: 0 };
       quip('QUACK!', -1.2, 0.7, -2.4, 1500, '#fff7aa', '#530');
     }
+  } else if (result === 'RH') {
+    sixStreak = 0;
   } else {
     score += result;
     sixStreak = result === 6 ? sixStreak + 1 : 0;
@@ -686,9 +937,9 @@ function endBall(result, label, color, sub, keepCam) {
     }
   }
   thisOver.push(result); lastResult = result;
-  say(label, color, sub);
+  say(label, color, sub, headHitFx ? 2450 : 1700);
   if (result === 6 || result === 4) { const p = P(hb.x, hb.y, hb.z); if (p) burst(p.x, p.y, color, 34); }
-  const delay = hawkEye ? 1750 : keepCam ? 1650 : 1450;
+  const delay = headHitFx ? 2600 : hawkEye ? 1750 : keepCam ? 1650 : 1450;
   after(delay, () => {
     if (wickets >= WICKETS || balls >= OVERS * 6) {
       state = 'over';
@@ -912,6 +1163,10 @@ function drawUmpire() {
   } else if (pose === 'thinking') {
     rh = [x + 0.08, 1.50, z]; // hand on chin
     lh = [x - 0.24, 1.02, z];
+  } else if (pose === 'medic') {
+    const wv = Math.sin(t / 80) * 0.28;
+    lh = [x - 0.34 + wv, 1.88, z];
+    rh = [x + 0.34 - wv, 1.88, z];
   }
   const j = { head: [x + shakeHead, 1.64, z], sh: [x, 1.40, z], hip: [x, 0.90, z],
               lf: [x - 0.15, 0, z], rf: [x + 0.15, 0, z], lh, rh };
@@ -950,6 +1205,12 @@ function drawBowler() {
              lh: [x - 0.36, 1.98, z], rh: [x + 0.36, 1.98, z] }, '#ffd');
     return;
   }
+  if (bowlerEmote && bowlerEmote.type === 'shocked') {
+    figure({ head: [x, 1.62, z], sh: [x, 1.4, z], hip: [x, 0.9, z],
+             lf: [x - 0.2, 0, z], rf: [x + 0.2, 0, z],
+             lh: [x - 0.14, 1.68, z], rh: [x + 0.14, 1.68, z] }, '#ffd');
+    return;
+  }
   if (bowlerEmote && bowlerEmote.type === 'grumpy' && !bowler.released && phase === 'runup' && bowler.z < -26) {
     figure({ head: [x, 1.60, z], sh: [x, 1.4, z], hip: [x, 0.9, z],
              lf: [x - 0.2, 0, z], rf: [x + 0.2, 0, z],
@@ -972,7 +1233,112 @@ const SWINGS = {
   ramp:    [Math.PI + 0.25, [BX + 0.05, 1.35, BZ + 0.15], [0.05, -0.3]],
   block:   [0.15, [BX + 0.22, 0.72, BZ - 0.3], [0.06, -0.4]]
 };
+function lerpV(a, b, k) { return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]; }
+function lerpPose(p0, p1, k) {
+  const out = {};
+  for (const key of Object.keys(p0)) out[key] = lerpV(p0[key], p1[key], k);
+  return out;
+}
+function headHitPose(fx) {
+  const start = {
+    head: [BX + 0.07, 1.58, BZ - 0.05], sh: [BX + 0.03, 1.38, BZ], hip: [BX, 0.88, BZ],
+    rf: [BX - 0.1, 0, BZ + 0.25], lf: [BX + 0.08, 0, BZ - 0.35],
+    lh: [BX + 0.1, 1.18, BZ + 0.08], rh: [BX + 0.07, 1.24, BZ + 0.08]
+  };
+  if (fx.outcome === 'hitwicket') {
+    const stagger = {
+      head: [-0.05, 1.50, -0.10], sh: [-0.08, 1.30, -0.22], hip: [-0.10, 0.84, -0.35],
+      rf: [-0.20, 0, -0.12], lf: [-0.04, 0.08, -0.68],
+      lh: [-0.22, 1.52, -0.16], rh: [0.12, 1.48, -0.16]
+    };
+    const fallen = {
+      head: [-0.22, 0.11, 0.22], sh: [-0.14, 0.10, -0.02], hip: [-0.12, 0.09, -0.46],
+      rf: [-0.28, 0.06, -0.92], lf: [0.06, 0.06, -1.02],
+      lh: [-0.42, 0.12, 0.12], rh: [0.22, 0.06, -0.14]
+    };
+    const k1 = Math.min(1, fx.t / 260);
+    const e1 = 1 - (1 - k1) * (1 - k1);
+    const mid = lerpPose(start, stagger, e1);
+    if (fx.t <= 240) return mid;
+    const k2 = Math.min(1, (fx.t - 240) / 380);
+    const e2 = k2 * k2 * (3 - 2 * k2);
+    return lerpPose(mid, fallen, e2);
+  }
+  const buckle = {
+    head: [-0.18, 1.42, -1.08], sh: [-0.16, 1.24, -1.10], hip: [-0.18, 0.72, -1.12],
+    rf: [-0.24, 0, -0.90], lf: [-0.06, 0, -1.42],
+    lh: [-0.28, 1.44, -1.06], rh: [-0.06, 1.42, -1.06]
+  };
+  const collapsed = {
+    head: [-0.64, 0.11, -0.82], sh: [-0.46, 0.11, -0.92], hip: [-0.14, 0.10, -1.08],
+    rf: [0.18, 0.06, -0.96], lf: [0.14, 0.06, -1.36],
+    lh: [-0.58, 0.15, -0.78], rh: [-0.52, 0.14, -0.90]
+  };
+  const k1 = Math.min(1, fx.t / 220);
+  const e1 = 1 - (1 - k1) * (1 - k1);
+  const mid = lerpPose(start, buckle, e1);
+  if (fx.t <= 200) return mid;
+  const k2 = Math.min(1, (fx.t - 200) / 420);
+  const e2 = k2 * k2 * (3 - 2 * k2);
+  return lerpPose(mid, collapsed, e2);
+}
+
 function drawBatsman() {
+  if (headHitFx) {
+    const j = headHitPose(headHitFx);
+    const pd = S(j.hip); if (!pd) return;
+    // White kit torso & arms
+    ctx.strokeStyle = '#f4f4f4'; ctx.lineCap = 'round'; ctx.lineWidth = pd.s * 0.2;
+    seg(S(j.hip), S(j.sh));
+    ctx.lineWidth = pd.s * 0.07; seg(S(j.sh), S(j.lh)); seg(S(j.sh), S(j.rh));
+    // Stick figure without helmet (helmet knocked off!)
+    figure(j, '#fff', null);
+    // Pads on lower legs
+    ctx.strokeStyle = '#eee'; ctx.lineWidth = pd.s * 0.12;
+    seg(S(j.rf), S(lerpV(j.rf, j.hip, 0.55)));
+    seg(S(j.lf), S(lerpV(j.lf, j.hip, 0.55)));
+    // Gloves
+    ctx.fillStyle = '#fff';
+    for (const g of [j.lh, j.rh]) { const gp = S(g); if (gp) { ctx.beginPath(); ctx.arc(gp.x, gp.y, pd.s * 0.055, 0, Math.PI * 2); ctx.fill(); } }
+    // Crimson blood mark & trickle on injured head
+    const hp = S(j.head);
+    if (hp) {
+      const hr = Math.max(2.5, 0.12 * hp.s);
+      ctx.fillStyle = '#c80815';
+      ctx.beginPath(); ctx.arc(hp.x + hr * 0.25, hp.y - hr * 0.1, hr * 0.55, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#9b040c'; ctx.lineWidth = Math.max(1.5, hr * 0.3);
+      seg({ x: hp.x + hr * 0.2, y: hp.y }, { x: hp.x + hr * 0.1, y: hp.y + hr * 1.15 });
+    }
+    // Knocked-off blue helmet tumbling/resting on pitch
+    const hm = headHitFx.helmet;
+    if (hm) {
+      const p = P(hm.x, hm.y, hm.z), sh = P(hm.x, 0, hm.z);
+      if (sh) { ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.beginPath(); ctx.ellipse(sh.x, sh.y, Math.max(3, sh.s * 0.11), Math.max(1.5, sh.s * 0.05), 0, 0, Math.PI * 2); ctx.fill(); }
+      if (p) {
+        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(hm.rot);
+        ctx.fillStyle = '#1c3d8f';
+        ctx.beginPath(); ctx.arc(0, 0, Math.max(3, p.s * 0.13), Math.PI * 0.85, Math.PI * 2.15); ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = '#8fa8d6'; ctx.lineWidth = Math.max(1, p.s * 0.02);
+        ctx.beginPath(); ctx.moveTo(-p.s * 0.12, p.s * 0.02); ctx.lineTo(p.s * 0.14, p.s * 0.02); ctx.stroke();
+        ctx.restore();
+      }
+    }
+    // Dropped bat on pitch
+    const bt = headHitFx.bat;
+    if (bt) {
+      const L = 0.84;
+      const a = [bt.x, bt.y, bt.z];
+      const b = [bt.x + Math.cos(bt.ang) * L, bt.y + Math.sin(bt.ang) * (bt.y > 0.1 ? 0.35 : 0.01), bt.z + Math.sin(bt.ang) * L * 0.65];
+      const mid = lerpV(a, b, 0.3);
+      const bp = S(a);
+      if (bp) {
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = '#333'; ctx.lineWidth = Math.max(1.5, bp.s * 0.04); seg(S(a), S(mid));
+        ctx.strokeStyle = '#e0bd7a'; ctx.lineWidth = Math.max(3, bp.s * 0.10); seg(S(mid), S(b));
+      }
+    }
+    return;
+  }
   let ang = 0.12, hands = [BX + 0.18, 0.85, BZ], ff = [0, 0];
   const up = Math.PI - 0.4, lift = [BX + 0.1, 1.18, BZ + 0.08];
   if (!swing && (ball.active || phase === 'delivery')) { ang = up; hands = lift; }
@@ -1146,6 +1512,66 @@ function drawSpectatorFx() {
   }
 }
 
+function drawBloodPools() {
+  if (!bloodPools.length) return;
+  for (const pool of bloodPools) {
+    const r = pool.r;
+    const pts = [];
+    for (const [ang, f] of pool.lobes) {
+      const p = P(pool.x + Math.cos(ang) * r * f, 0.004, pool.z + Math.sin(ang) * r * f);
+      if (!p) { pts.length = 0; break; }
+      pts.push(p);
+    }
+    if (pts.length >= 3) {
+      ctx.fillStyle = 'rgba(122, 6, 12, 0.86)';
+      ctx.beginPath();
+      pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+      ctx.closePath(); ctx.fill();
+      // Richer crimson core
+      const inner = [];
+      for (const [ang, f] of pool.lobes) {
+        const p = P(pool.x + Math.cos(ang) * r * f * 0.66, 0.005, pool.z + Math.sin(ang) * r * f * 0.66);
+        if (!p) { inner.length = 0; break; }
+        inner.push(p);
+      }
+      if (inner.length >= 3) {
+        ctx.fillStyle = 'rgba(176, 10, 18, 0.8)';
+        ctx.beginPath();
+        inner.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+        ctx.closePath(); ctx.fill();
+      }
+      // Subtle wet sheen highlight
+      const hl = P(pool.x - r * 0.18, 0.006, pool.z - r * 0.12);
+      if (hl) {
+        ctx.fillStyle = 'rgba(235, 65, 65, 0.28)';
+        ctx.beginPath(); ctx.ellipse(hl.x, hl.y, Math.max(2, hl.s * r * 0.28), Math.max(1, hl.s * r * 0.11), -0.2, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    // Satellite splatter droplets
+    if (r > 0.08) {
+      const sc = Math.min(1, r / pool.maxR);
+      ctx.fillStyle = 'rgba(145, 8, 14, 0.82)';
+      for (const [dx, dz, sr] of pool.specks) {
+        const sp = P(pool.x + dx * r, 0.004, pool.z + dz * r);
+        if (!sp) continue;
+        const rad = Math.max(1.2, sp.s * sr * sc);
+        ctx.beginPath(); ctx.ellipse(sp.x, sp.y, rad, rad * 0.48, 0, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+}
+
+function drawBloodDrops() {
+  if (!bloodDrops.length) return;
+  ctx.fillStyle = '#c80815';
+  for (const d of bloodDrops) {
+    const p = P(d.x, d.y, d.z);
+    if (!p) continue;
+    const r = Math.max(1.8, p.s * d.r);
+    ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
 function batsmanScreen() { return P(BX, 0.95, BZ, KEEPER_CAM); }
 
 function drawScene() {
@@ -1165,47 +1591,207 @@ function drawScene() {
     const m = P(ball.bounceX, 0, ball.bounceZ);
     if (m) { ctx.fillStyle = 'rgba(110,70,30,0.6)'; ctx.beginPath(); ctx.ellipse(m.x, m.y, m.s * 0.09, m.s * 0.035, 0, 0, Math.PI * 2); ctx.fill(); }
   }
+  drawBloodPools();
 
   const items = [];
   const overhead = cam !== KEEPER_CAM;
   fielders.forEach((f, i) => {
-    if (!overhead && f.z > 0.5 && i !== 0) return;
-    if (!overhead && i === 0) return;
-    items.push({ z: f.z, d: () => standing(f.x, f.z, i === 0 ? '#ffe9a8' : '#fff', f.target ? f.run + 1 : 0, i === 0) });
+    if (!overhead && i === 0) {
+      items.push({ z: f.catchFx ? f.catchFx.tz : f.z, d: drawKeeper });
+      return;
+    }
+    if (!overhead && f.z > 0.5 && f.role === 'outfield') return;
+    items.push({ z: f.catchFx ? f.catchFx.tz : f.z, d: () => drawFielder(f, i, !overhead) });
   });
   items.push({ z: -21.2, d: drawUmpire });
   items.push({ z: bowler.z, d: drawBowler });
   items.push({ z: -20, d: () => drawStumps(-20) });
   items.push({ z: 0, d: () => drawStumps(0, stumpsHit) });
-  if (cam === KEEPER_CAM) items.push({ z: BZ, d: drawBatsman });
+  if (cam === KEEPER_CAM) items.push({ z: headHitFx ? headHitFx.sortZ : BZ, d: drawBatsman });
+  if (bloodDrops.length) items.push({ z: headHitFx ? headHitFx.sortZ + 0.02 : BZ + 0.02, d: drawBloodDrops });
   items.push({ z: -10, d: drawRunners });
   if (pigeon) items.push({ z: pigeon.z, d: drawPigeon });
   if (streaker) items.push({ z: streaker.z, d: drawStreaker });
   if (duck) items.push({ z: duck.z, d: drawDuck });
   if (spectatorFx && overhead) items.push({ z: spectatorFx.z, d: drawSpectatorFx });
-  const bz = ball && ball.active ? ball.z : hb ? hb.z : null;
+  const showHb = hb && !hb.caughtBy;
+  const bz = ball && ball.active ? ball.z : showHb ? hb.z : (headHitFx && headHitFx.ball) ? headHitFx.ball.z : null;
   if (bz !== null) {
     items.push({
       z: bz + (ball.active && bz < BZ ? -0.01 : 0.01),
-      d: () => { drawBallTrail(); ball.active ? drawBall(ball.x, ball.y, ball.z) : drawBall(hb.x, hb.y, hb.z); }
+      d: () => {
+        drawBallTrail();
+        if (ball.active) drawBall(ball.x, ball.y, ball.z);
+        else if (showHb) drawBall(hb.x, hb.y, hb.z);
+        else if (headHitFx && headHitFx.ball) drawBall(headHitFx.ball.x, headHitFx.ball.y, headHitFx.ball.z);
+      }
     });
   }
   items.sort((a, b) => a.z - b.z).forEach(it => it.d());
   if (hawkEye) drawHawkEye();
-  if (!overhead) drawKeeper();
+}
+
+function drawCatchPose(f, color, helmet, hasGloves) {
+  const c = f.catchFx, t = c.t;
+  const dir = c.dx >= 0 ? 1 : -1;
+  const startPose = f.close
+    ? { head: [c.sx, 1.04, c.sz], sh: [c.sx, 0.86, c.sz], hip: [c.sx, 0.56, c.sz + 0.14],
+        lf: [c.sx - 0.26, 0, c.sz], rf: [c.sx + 0.26, 0, c.sz],
+        lh: [c.sx - 0.16, 0.56, c.sz - 0.25], rh: [c.sx + 0.16, 0.56, c.sz - 0.25] }
+    : { head: [c.sx, 1.62, c.sz], sh: [c.sx, 1.40, c.sz], hip: [c.sx, 0.90, c.sz],
+        lf: [c.sx - 0.2, 0, c.sz], rf: [c.sx + 0.2, 0, c.sz],
+        lh: [c.sx - 0.3, 1.05, c.sz - 0.1], rh: [c.sx + 0.3, 1.05, c.sz - 0.1] };
+
+  let pose, ballPos3 = null;
+  if (c.type === 'dive') {
+    const k = Math.min(1, t / 180), e = 1 - (1 - k) * (1 - k);
+    const ty = Math.max(0.18, Math.min(1.25, c.ty));
+    const dive = {
+      head: [c.tx - dir * 0.44, Math.max(0.24, ty * 0.68), c.tz],
+      sh: [c.tx - dir * 0.62, Math.max(0.22, ty * 0.60), c.tz],
+      hip: [c.tx - dir * 1.08, Math.max(0.18, ty * 0.44), c.tz + 0.04],
+      lf: [c.tx - dir * 1.56, Math.max(0.06, ty * 0.25), c.tz - 0.08],
+      rf: [c.tx - dir * 1.52, Math.max(0.06, ty * 0.28), c.tz + 0.14],
+      lh: [c.tx, ty, c.tz - 0.04],
+      rh: [c.tx - dir * 0.06, Math.max(0.16, ty - 0.05), c.tz + 0.04]
+    };
+    pose = lerpPose(startPose, dive, e);
+    if (c.caught && t > 340) {
+      const ck = Math.min(1, (t - 340) / 260);
+      const liftY = ty + (0.95 - ty) * ck;
+      pose.lh = [c.tx - dir * 0.12 * ck, liftY, c.tz];
+      ballPos3 = pose.lh;
+    } else if (c.caught) {
+      ballPos3 = pose.lh;
+    }
+  } else if (c.type === 'leap') {
+    const jump = Math.sin(Math.min(1, t / 360) * Math.PI) * 0.45;
+    const tx = c.tx, ty = Math.min(2.2, c.ty);
+    const k = Math.min(1, t / 160);
+    const leap = {
+      head: [tx, 1.58 + jump, c.tz], sh: [tx, 1.38 + jump, c.tz], hip: [tx, 0.90 + jump, c.tz],
+      lf: [tx - 0.18, jump * 0.85, c.tz], rf: [tx + 0.18, jump * 0.85, c.tz],
+      lh: [tx - 0.10, ty, c.tz - 0.05], rh: [tx + 0.10, ty, c.tz - 0.05]
+    };
+    pose = lerpPose(startPose, leap, k);
+    if (c.caught) ballPos3 = [tx, ty, c.tz - 0.05];
+  } else if (c.type === 'low') {
+    const k = Math.min(1, t / 160), ty = Math.max(0.10, c.ty);
+    const scoop = {
+      head: [c.tx - dir * 0.16, 0.82, c.tz + 0.1], sh: [c.tx - dir * 0.14, 0.68, c.tz + 0.12],
+      hip: [c.tx - dir * 0.18, 0.42, c.tz + 0.25],
+      lf: [c.tx - 0.26, 0, c.tz + 0.05], rf: [c.tx + 0.26, 0, c.tz + 0.28],
+      lh: [c.tx - 0.06, ty, c.tz - 0.04], rh: [c.tx + 0.06, ty, c.tz - 0.04]
+    };
+    pose = lerpPose(startPose, scoop, k);
+    if (c.caught && t > 300) {
+      const ck = Math.min(1, (t - 300) / 240);
+      pose.rh = [c.tx + 0.12, ty + (1.55 - ty) * ck, c.tz];
+      ballPos3 = pose.rh;
+    } else if (c.caught) {
+      ballPos3 = [c.tx, ty, c.tz - 0.04];
+    }
+  } else {
+    const k = Math.min(1, t / 140), ty = Math.max(0.45, Math.min(1.55, c.ty));
+    const take = {
+      head: [c.tx, 1.54, c.tz + 0.06], sh: [c.tx, 1.34, c.tz + 0.06], hip: [c.tx, 0.86, c.tz + 0.08],
+      lf: [c.tx - 0.22, 0, c.tz + 0.04], rf: [c.tx + 0.22, 0, c.tz + 0.08],
+      lh: [c.tx - 0.08, ty, c.tz - 0.12], rh: [c.tx + 0.08, ty, c.tz - 0.12]
+    };
+    pose = lerpPose(startPose, take, k);
+    if (c.caught && t > 240) {
+      const ck = Math.min(1, (t - 240) / 240);
+      pose.rh = [c.tx + 0.16, ty + (1.92 - ty) * ck, c.tz - 0.05];
+      ballPos3 = pose.rh;
+    } else if (c.caught) {
+      ballPos3 = [c.tx, ty, c.tz - 0.12];
+    } else if (c.dropped && t > 220) {
+      // Hands to head in dismay on a drop
+      pose.lh = [c.tx - 0.14, 1.60, c.tz + 0.04];
+      pose.rh = [c.tx + 0.14, 1.60, c.tz + 0.04];
+    }
+  }
+
+  figure(pose, color, helmet);
+  if (hasGloves) {
+    ctx.fillStyle = '#e8c34a';
+    for (const hnd of [pose.lh, pose.rh]) { const p = S(hnd); if (p) { ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(2.5, p.s * 0.08), 0, Math.PI * 2); ctx.fill(); } }
+  }
+  if (ballPos3) {
+    const bp = S(ballPos3);
+    if (bp) {
+      const r = Math.max(2.6, bp.s * 0.046);
+      ctx.fillStyle = '#d22'; ctx.beginPath(); ctx.arc(bp.x, bp.y, r, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(bp.x, bp.y, r, -0.6, 0.6); ctx.stroke();
+    }
+  }
+}
+
+function drawFielder(f, i, isKeeperCam) {
+  const isKeeper = i === 0;
+  const col = isKeeper ? (isKeeperCam ? 'rgba(255,233,168,0.9)' : '#ffe9a8')
+    : (isKeeperCam && f.z > 0.5) ? 'rgba(255,255,255,0.84)' : '#fff';
+  const helmet = isKeeper || f.role === 'close' ? '#244' : null;
+  if (f.catchFx) return drawCatchPose(f, col, helmet, isKeeper);
+  if (f.close && !f.target) {
+    // Realistic crouching close-in ready stance (slips, gully, silly point, short leg)
+    const x = f.x, z = f.z;
+    const low = f.role === 'close' ? 0.56 : 0.44;
+    const faceZ = f.z < -1 ? 0.25 : -0.28; // hands cupped toward batsman
+    const j = {
+      head: [x, 1.56 - low, z], sh: [x, 1.36 - low, z], hip: [x, 0.88 - low * 0.72, z - faceZ * 0.45],
+      lf: [x - 0.26, 0, z], rf: [x + 0.26, 0, z],
+      lh: [x - 0.16, 0.92 - low * 0.85, z + faceZ], rh: [x + 0.16, 0.92 - low * 0.85, z + faceZ]
+    };
+    figure(j, col, helmet);
+    return;
+  }
+  standing(f.x, f.z, col, f.target ? f.run + 1 : 0, isKeeper);
 }
 
 function drawKeeper() {
-  const z = fielders[0].z, x = 0.15;
+  const f = fielders[0];
+  if (f.catchFx) return drawCatchPose(f, 'rgba(255,233,168,0.92)', '#244', true);
+  const z = f.z, x = f.x;
   const appeal = phase === 'appeal';
-  const k = appeal
-    ? { head: [x, 1.38, z], sh: [x, 1.18, z], hip: [x, 0.72, z + 0.15], lf: [x - 0.25, 0, z], rf: [x + 0.25, 0, z],
-        lh: [x - 0.35, 1.72, z - 0.1], rh: [x + 0.35, 1.72, z - 0.1] }
-    : { head: [x, 0.92, z], sh: [x, 0.75, z], hip: [x, 0.5, z + 0.2], lf: [x - 0.3, 0, z], rf: [x + 0.3, 0, z],
-        lh: [x - 0.18, 0.5, z - 0.35], rh: [x + 0.12, 0.5, z - 0.35] };
+  let k, holdBall = null;
+  if (appeal) {
+    k = { head: [x, 1.38, z], sh: [x, 1.18, z], hip: [x, 0.72, z + 0.15], lf: [x - 0.25, 0, z], rf: [x + 0.25, 0, z],
+          lh: [x - 0.35, 1.72, z - 0.1], rh: [x + 0.35, 1.72, z - 0.1] };
+  } else if (keeperTake) {
+    // Clean gloved gather of an unhit delivery (rises/stretches to exact ball height & line)
+    const recoil = Math.sin(Math.min(1, keeperTake.t / 180) * Math.PI) * 0.14;
+    const ty = keeperTake.y, tx = keeperTake.x;
+    const rise = Math.max(0, Math.min(0.62, (ty - 0.55) * 0.65));
+    k = {
+      head: [x + (tx - x) * 0.35, 0.96 + rise, z + recoil * 0.3],
+      sh: [x + (tx - x) * 0.3, 0.78 + rise, z + recoil * 0.3],
+      hip: [x + (tx - x) * 0.15, 0.52 + rise * 0.6, z + 0.18],
+      lf: [x - 0.3, 0, z], rf: [x + 0.3, 0, z],
+      lh: [tx - 0.07, ty, z - 0.22 + recoil], rh: [tx + 0.07, ty, z - 0.22 + recoil]
+    };
+    if (keeperTake.t < 900) holdBall = [tx, ty, z - 0.22 + recoil];
+  } else {
+    // Dynamic ready crouch that rises slightly on high-bouncing short balls
+    const rise = (ball && ball.active && ball.bounced && ball.y > 0.85) ? Math.min(0.42, (ball.y - 0.85) * 0.5) : 0;
+    const gx = (ball && ball.active && ball.z > -6) ? x + (ball.x - x) * 0.35 : x;
+    k = {
+      head: [x, 0.92 + rise, z], sh: [x, 0.75 + rise, z], hip: [x, 0.5 + rise * 0.6, z + 0.2],
+      lf: [x - 0.3, 0, z], rf: [x + 0.3, 0, z],
+      lh: [gx - 0.18, 0.5 + rise * 0.9, z - 0.35], rh: [gx + 0.12, 0.5 + rise * 0.9, z - 0.35]
+    };
+  }
   figure(k, 'rgba(255,233,168,0.9)', '#244');
   ctx.fillStyle = '#e8c34a';
   for (const hnd of [k.lh, k.rh]) { const p = S(hnd); if (p) { ctx.beginPath(); ctx.arc(p.x, p.y, p.s * 0.08, 0, Math.PI * 2); ctx.fill(); } }
+  if (holdBall) {
+    const bp = S(holdBall);
+    if (bp) {
+      const r = Math.max(2.5, bp.s * 0.045);
+      ctx.fillStyle = '#d22'; ctx.beginPath(); ctx.arc(bp.x, bp.y, r, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(bp.x, bp.y, r, -0.6, 0.6); ctx.stroke();
+    }
+  }
 }
 
 function roundRect(x, y, w, h, r) {
@@ -1322,7 +1908,7 @@ function drawHUD() {
   if (state === 'menu') return;
   drawShotPad();
   // aim help on batsman (landscape only; portrait uses clean bottom Shot Pad!)
-  if (!isPortrait && cam === KEEPER_CAM && state === 'play' && phase !== 'dead' && phase !== 'appeal') {
+  if (!isPortrait && cam === KEEPER_CAM && state === 'play' && phase !== 'dead' && phase !== 'appeal' && phase !== 'headhit') {
     const b = batsmanScreen();
     ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 2; ctx.setLineDash([5, 5]);
     ctx.beginPath(); ctx.arc(b.x, b.y, BLOCK_R, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
@@ -1583,7 +2169,7 @@ function handlePointerDown(e) {
     return;
   }
   const opt = aimFromPoint(x, y);
-  if (!swing && phase !== 'dead' && phase !== 'hit' && phase !== 'appeal') aimFx = { t: 600, ...opt };
+  if (!swing && phase !== 'dead' && phase !== 'hit' && phase !== 'appeal' && phase !== 'headhit') aimFx = { t: 600, ...opt };
   swingAt(opt);
 }
 
@@ -1595,7 +2181,7 @@ function handlePointerMove(e) {
   if (Math.hypot(dx, dy) >= 22) {
     drag.swiped = true;
     const opt = { ang: Math.atan2(dx, -dy) };
-    if (!swing && phase !== 'dead' && phase !== 'hit' && phase !== 'appeal') aimFx = { t: 600, ...opt };
+    if (!swing && phase !== 'dead' && phase !== 'hit' && phase !== 'appeal' && phase !== 'headhit') aimFx = { t: 600, ...opt };
     swingAt(opt);
   }
 }
@@ -1607,7 +2193,7 @@ function handlePointerUp(e) {
   // Quick tap during run-up = practice swing; release after ball released = block
   const { x, y } = toLogical(e.clientX, e.clientY);
   const opt = ball.active ? { block: true } : aimFromPoint(x, y);
-  if (!swing && phase !== 'dead' && phase !== 'hit' && phase !== 'appeal') aimFx = { t: 500, ...opt };
+  if (!swing && phase !== 'dead' && phase !== 'hit' && phase !== 'appeal' && phase !== 'headhit') aimFx = { t: 500, ...opt };
   swingAt(opt);
 }
 
@@ -1625,8 +2211,9 @@ addEventListener('keydown', e => {
   if (state !== 'play' && (e.code === 'Space' || e.code === 'Enter')) return newInnings();
   if (e.code === 'KeyH') { toggleHints(); return; }
   if (e.code === 'KeyP' || e.code === 'Escape') { if (state === 'play') paused = !paused; return; }
-  if (e.code === 'ArrowDown' || e.code === 'Space') { e.preventDefault(); aimFx = { t: 600, block: true }; swingAt({ block: true }); }
-  else if (e.code in map) { e.preventDefault(); aimFx = { t: 600, ang: map[e.code] }; swingAt({ ang: map[e.code] }); }
+  const canAim = !swing && phase !== 'dead' && phase !== 'hit' && phase !== 'appeal' && phase !== 'headhit';
+  if (e.code === 'ArrowDown' || e.code === 'Space') { e.preventDefault(); if (canAim) aimFx = { t: 600, block: true }; swingAt({ block: true }); }
+  else if (e.code in map) { e.preventDefault(); if (canAim) aimFx = { t: 600, ang: map[e.code] }; swingAt({ ang: map[e.code] }); }
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'play') paused = true; });
 
