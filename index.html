@@ -129,7 +129,7 @@ let hitStop = 0, shake = { t: 0, dur: 1, mag: 0 };
 let ballTrail = [], crowdCheer = 0, hawkEye = null, spectatorFx = null;
 let umpire = { pose: 'idle', t: 0 };
 let bubbles = [], pigeon = null, streaker = null, duck = null;
-let headHitFx = null, bloodPools = [], bloodDrops = [], keeperTake = null;
+let headHitFx = null, bloodPools = [], bloodDrops = [], keeperTake = null, dropCount = 0;
 let sixStreak = 0, bowlerEmote = null, batEmote = null, milestones = {}, seenPigeon = false, seenStreaker = false;
 let drag = null;
 
@@ -413,7 +413,8 @@ function chooseChaser() {
   for (const f of fielders) f.target = null;
   let bestF = null, bestT = 1e9, bestP = null;
   for (const f of fielders) {
-    const rec = (f.catchFx && f.catchFx.dropped) ? Math.max(0, 620 - f.catchFx.t) : 0;
+    const recDur = (f.catchFx && f.catchFx.spiked) ? 1650 : 620;
+    const rec = (f.catchFx && f.catchFx.dropped) ? Math.max(0, recDur - f.catchFx.t) : 0;
     const fx = (f.catchFx && f.catchFx.dropped) ? f.catchFx.tx : f.x;
     const fz = (f.catchFx && f.catchFx.dropped) ? f.catchFx.tz : f.z;
     for (const p of path) {
@@ -427,8 +428,8 @@ function chooseChaser() {
     const e = path[path.length - 1];
     bestP = e;
     bestF = fielders.reduce((a, f) => {
-      const da = Math.hypot(a.x - e.x, a.z - e.z) + (a.catchFx && a.catchFx.dropped ? 3 : 0);
-      const df = Math.hypot(f.x - e.x, f.z - e.z) + (f.catchFx && f.catchFx.dropped ? 3 : 0);
+      const da = Math.hypot(a.x - e.x, a.z - e.z) + (a.catchFx && a.catchFx.dropped ? (a.catchFx.spiked ? 10 : 3) : 0);
+      const df = Math.hypot(f.x - e.x, f.z - e.z) + (f.catchFx && f.catchFx.dropped ? (f.catchFx.spiked ? 10 : 3) : 0);
       return df < da ? f : a;
     });
   }
@@ -475,7 +476,8 @@ function update(dt) {
     for (const f of fielders) {
       if (!f.catchFx) continue;
       f.catchFx.t += dt;
-      if (f.catchFx.dropped && f.catchFx.t >= 620) {
+      const recDur = f.catchFx.spiked ? 1650 : 620;
+      if (f.catchFx.dropped && f.catchFx.t >= recDur && !(f.catchFx.spiked && phase === 'dead')) {
         f.x = f.catchFx.tx;
         f.z = f.catchFx.tz;
         f.catchFx = null;
@@ -870,17 +872,34 @@ function updateHit(dt) {
         return endBall('W', title, '#f55', sub, true);
       }
       f.dropped = true;
+      const spiked = (++dropCount % 3 === 0);
+      if (spiked) {
+        f.catchFx.spiked = true;
+        buzz([18, 25, 18, 25, 18]);
+        const hp = P(c.ix, Math.max(0.4, c.iy), c.iz);
+        if (hp) { burst(hp.x, hp.y, '#ff5a26', 16, 0.0006); burst(hp.x, hp.y, '#ffe066', 10, 0.0005); }
+      }
       const parry = c.reachFrac > 0.62 && c.spd > 0.017;
       if (parry) {
-        say('OFF THE FINGERTIPS!', '#fc6', f.name + ' gets a hand to it!', 1200);
-        quip(pick(["So close!", "Just got fingertips!", "Almost had it!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.6, c.iz, 1400, '#fff4d6', '#520');
+        if (spiked) {
+          say('SPIKED HIS FINGERS!', '#ff7043', f.name + ' jams his fingers & shakes it off!', 1600);
+          quip(pick(["OW!! MY FINGERS!!", "AAAH! JAMMED IT!!", "STINGER!! OW OW OW!!", "NEED SOME ICE!!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.85, c.iz, 1900, '#ffe0d6', '#a00');
+        } else {
+          say('OFF THE FINGERTIPS!', '#fc6', f.name + ' gets a hand to it!', 1200);
+          quip(pick(["So close!", "Just got fingertips!", "Almost had it!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.6, c.iz, 1400, '#fff4d6', '#520');
+        }
         hb.x = c.ix; hb.y = Math.max(0.12, c.iy); hb.z = c.iz;
         const defl = rand(-0.28, 0.28), co = Math.cos(defl), si = Math.sin(defl), keep = rand(0.45, 0.62);
         const nvx = (hb.vx * co - hb.vz * si) * keep, nvz = (hb.vx * si + hb.vz * co) * keep;
         hb.vx = nvx; hb.vz = nvz; hb.vy = rand(-0.001, 0.003); hb.bounced = true;
       } else {
-        say('DROPPED!', '#fc6', f.name + ' puts it down!', 1200);
-        quip(pick(["Sun was in my eyes!", "Butterfingers!", "Too hot to handle!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.6, c.iz, 1400, '#fff4d6', '#520');
+        if (spiked) {
+          say('SPIKED HIS FINGERS!', '#ff7043', f.name + ' jams his fingers & shakes it off!', 1600);
+          quip(pick(["OW!! MY FINGERS!!", "AAAH! JAMMED IT!!", "STINGER!! OW OW OW!!", "NEED SOME ICE!!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.85, c.iz, 1900, '#ffe0d6', '#a00');
+        } else {
+          say('DROPPED!', '#fc6', f.name + ' puts it down!', 1200);
+          quip(pick(["Sun was in my eyes!", "Butterfingers!", "Too hot to handle!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.6, c.iz, 1400, '#fff4d6', '#520');
+        }
         hb.vx *= 0.25; hb.vz *= 0.25; hb.vy = 0.002; hb.bounced = true;
       }
       chooseChaser();
@@ -1751,10 +1770,52 @@ function drawCatchPose(f, color, helmet, hasGloves) {
     }
   }
 
+  // Every 3rd dropped catch: spikes fingers & hops/shakes hand in pain!
+  let hurtHand = null;
+  if (c.spiked && t > 200) {
+    const sk = Math.min(1, (t - 200) / 140);
+    const hop = Math.abs(Math.sin(t / 75)) * 0.14;
+    const shx = Math.sin(t / 28) * 0.24, shy = Math.cos(t / 24) * 0.20;
+    const wince = Math.sin(t / 45) * 0.05;
+    const painPose = {
+      head: [c.tx - 0.08 + wince, 1.56 + hop, c.tz + 0.06],
+      sh: [c.tx - 0.04, 1.36 + hop, c.tz + 0.05],
+      hip: [c.tx, 0.88 + hop * 0.8, c.tz + 0.04],
+      lf: [c.tx - 0.20, hop * 0.7, c.tz + 0.04],
+      rf: [c.tx + 0.20, Math.max(0, 0.12 - hop * 0.6), c.tz + 0.06],
+      lh: [c.tx + 0.12, 1.18 + hop, c.tz - 0.06],
+      rh: [c.tx + 0.34 + shx, 1.22 + hop + shy, c.tz - 0.14]
+    };
+    pose = lerpPose(pose, painPose, sk);
+    hurtHand = pose.rh;
+  }
+
   figure(pose, color, helmet);
   if (hasGloves) {
     ctx.fillStyle = '#e8c34a';
     for (const hnd of [pose.lh, pose.rh]) { const p = S(hnd); if (p) { ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(2.5, p.s * 0.08), 0, Math.PI * 2); ctx.fill(); } }
+  }
+  if (hurtHand) {
+    const hp = S(hurtHand);
+    if (hp) {
+      const hr = Math.max(4, hp.s * 0.11);
+      const pulse = 0.55 + 0.4 * Math.sin(t / 35);
+      // Throbbing red sting glow on jammed hand
+      ctx.fillStyle = `rgba(255, 55, 25, ${pulse * 0.6})`;
+      ctx.beginPath(); ctx.arc(hp.x, hp.y, hr * 1.45, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ff3b1f';
+      ctx.beginPath(); ctx.arc(hp.x, hp.y, hr * 0.62, 0, Math.PI * 2); ctx.fill();
+      // Cartoon pain rays + shake motion arcs
+      ctx.strokeStyle = '#ffe066'; ctx.lineWidth = Math.max(1.5, hr * 0.24);
+      for (let i = 0; i < 4; i++) {
+        const a = t / 180 + i * Math.PI / 2;
+        seg({ x: hp.x + Math.cos(a) * hr * 1.2, y: hp.y + Math.sin(a) * hr * 1.2 },
+            { x: hp.x + Math.cos(a) * hr * 2.3, y: hp.y + Math.sin(a) * hr * 2.3 });
+      }
+      ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = Math.max(1.2, hr * 0.18);
+      ctx.beginPath(); ctx.arc(hp.x, hp.y, hr * 1.85, -0.8, 0.8); ctx.stroke();
+      ctx.beginPath(); ctx.arc(hp.x, hp.y, hr * 1.85, Math.PI - 0.8, Math.PI + 0.8); ctx.stroke();
+    }
   }
   if (ballPos3) {
     const bp = S(ballPos3);
