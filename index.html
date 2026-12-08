@@ -42,7 +42,7 @@ const GRAV = 1.4e-5, ROLL = 6e-6, THROW = 0.016, RUN_TIME = 1600, RUN_START = 25
 const BAT_Z = -0.95, PAD_Z = -1.1, STUMP_HALF = 0.115 + 0.036, STUMP_H = 0.71;
 const BX = -0.12, BZ = -1.15; // batsman body position
 
-const PACE1 = { name: 'Jimmy Anders', type: 'MEDIUM-FAST', kind: 'pace', speed: [0.020, 0.024], from: -29, turn: 0.012 };
+const PACE1 = { name: 'Jimmy Anders', type: 'MEDIUM-FAST SWING', kind: 'pace', speed: [0.020, 0.024], from: -29, turn: 0.012, swing: true };
 const PACE2 = { name: 'Mitch Thunder', type: 'EXPRESS PACE', kind: 'pace', speed: [0.027, 0.031], from: -31, turn: 0.012 };
 const SPINNERS = [
   { name: 'Ravi Spinwell', type: 'OFF-SPIN', kind: 'spin', speed: [0.0145, 0.017], from: -24, turn: -0.075 },
@@ -53,7 +53,7 @@ const FIELDS = {
   spin: [['Keeper', 0, 0.9, 1.5], ['Slip', 0.9, 1.6, 1.2], ['Silly point', 2.6, -3.6, 0.7], ['Short leg', -2.6, -3.4, 0.7],
          ['Point', 17, -3], ['Cover', 15, -15], ['Mid-off', 6, -31], ['Mid-on', -6, -31], ['Midwicket', -15, -14], ['Square leg', -18, -1]]
 };
-const TOL = [1, 0.8, 0.62]; // timing windows shrink each over
+const TOL = [0.88, 0.8, 0.62]; // timing windows shrink each over
 
 // ===================== cameras =====================
 const KEEPER_CAM = { x: 0, y: 3.2, z: 5.5, th: 0, F: 538, CY: 118 };
@@ -100,7 +100,11 @@ function newBall() {
   const turn = bw.kind === 'spin' ? bw.turn * rand(0.7, 1.3) : rand(-bw.turn, bw.turn);
   const bounceX = endX - turn * (0 - bounceZ);
   ball = { active: false, done: false, x: -0.6, y: 2.2, z: -19.3, rx: -0.6, ry: 2.2, rz: -19.3, speed: rand(...bw.speed) + over * 0.001,
-           bounceZ, bounceX, endX, endY, len, bounced: false, padChecked: false, swung: false };
+           bounceZ, bounceX, endX, endY, len, bounced: false, padChecked: false, swung: false,
+           loop: bw.kind === 'spin' ? rand(0.35, 0.6) : 0.08, swing: 0, swingName: '' };
+  if (bw.swing && Math.random() < 0.65) { // the medium-fast bowler swings most balls, both ways
+    const out = Math.random() < 0.55; ball.swing = (out ? 1 : -1) * rand(0.22, 0.42); ball.swingName = out ? 'outswinger' : 'inswinger';
+  }
   swing = null; phase = 'runup'; phaseT = 0;
 }
 
@@ -108,7 +112,8 @@ function ballPos(z) {
   const b = ball;
   if (z < b.bounceZ) {
     const u = (z - b.rz) / (b.bounceZ - b.rz);
-    return { x: b.rx + (b.bounceX - b.rx) * u, y: b.ry * (1 - u) * (1 + 0.25 * u) };
+    const sw = b.swing || 0; // swing: aimed one way, curves late towards the bounce point
+    return { x: b.rx + (b.bounceX - sw - b.rx) * u + sw * u * u, y: b.ry * (1 - u) * (1 + 0.25 * u) + (b.loop || 0) * 4 * u * (1 - u) };
   }
   const u = (z - b.bounceZ) / (0 - b.bounceZ);
   return { x: b.bounceX + (b.endX - b.bounceX) * u, y: Math.max(0.036, b.endY * u * (1.25 - 0.25 * u)) };
@@ -141,15 +146,15 @@ function shotAdvice(a) {
   if (a > 0) return a > 1.2 ? 'a cut (tap right)' : 'a cover drive (tap up-right)';
   return a < -1.2 ? 'a pull (tap left)' : 'a flick to leg (tap up-left)';
 }
-function timingHint(dt, tol) {
-  const e = Math.abs(dt), ms = Math.round(e / SPEED);
+function timingHint(dt, tol, dtRaw) {
+  const e = Math.abs(dt), ms = Math.round(Math.abs(dtRaw) / SPEED);
   if (e < 40 * tol) return ['Perfect timing ✓', '#7f7'];
   if (e < 75 * tol) return ['Good timing (a touch ' + (dt > 0 ? 'early' : 'late') + ')', '#bf7'];
   if (e < 150 * tol) return [(dt > 0 ? 'Too early' : 'Too late') + ' by ' + ms + ' ms', '#fc6'];
   return [(dt > 0 ? 'Way too early' : 'Way too late') + ' (' + ms + ' ms)', '#f77'];
 }
 function shotHint(opt) {
-  const x = ballPos(BAT_Z).x, nat = naturalAngles(x, ball.len), d = ballDesc(x, ball.len);
+  const x = ballPos(BAT_Z).x, nat = naturalAngles(x, ball.len), d = ballDesc(x, ball.len) + (ball.swingName ? ' (' + ball.swingName + ')' : '');
   const best = shotAdvice(nat[0]);
   if (!opt) return ['No shot. ' + d + ': try ' + best, '#fc6'];
   if (opt.block) return ['Blocked: safe. ' + d + ': to score, try ' + best, '#ccc'];
@@ -170,9 +175,12 @@ function swingAt(opt) {
   swing = { t: 0, type: opt.block ? 'block' : shotType(opt.ang), ang: opt.ang };
   if (!ball.active) return; // practice swing during the run-up
   ball.swung = true;
-  const dt = (BAT_Z - ball.z) / ball.speed; // ms until ball reaches bat (+ early, - late)
+  const dtRaw = (BAT_Z - ball.z) / ball.speed; // ms until ball reaches bat (+ early, - late)
+  // judge timing by how far the ball is from the bat, scaled to medium pace: slow spin is no stricter
+  // than pace in what you see, and express pace is a little tighter
+  const dt = dtRaw * Math.max(0.6, Math.min(1.35, ball.speed / 0.022));
   const err0 = Math.abs(dt);
-  hint = { lines: [timingHint(dt, tol), shotHint(opt)] };
+  hint = { lines: [timingHint(dt, tol, dtRaw), shotHint(opt)] };
   if (err0 > 150 * tol || ball.z > BAT_Z + 0.3) return; // missed – ball carries on to pads / stumps
   const hx = ball.x, hy = ball.y, hz = ball.z;
   let ang, h, vy, label, kind;
