@@ -410,19 +410,29 @@ function stepBall(b, dt) {
 }
 function chooseChaser() {
   const path = predictPath();
+  for (const f of fielders) f.target = null;
   let bestF = null, bestT = 1e9, bestP = null;
   for (const f of fielders) {
+    const rec = (f.catchFx && f.catchFx.dropped) ? Math.max(0, 620 - f.catchFx.t) : 0;
+    const fx = (f.catchFx && f.catchFx.dropped) ? f.catchFx.tx : f.x;
+    const fz = (f.catchFx && f.catchFx.dropped) ? f.catchFx.tz : f.z;
     for (const p of path) {
       if (p.y > 2.4) continue;
-      const need = Math.max(0, Math.hypot(p.x - f.x, p.z - f.z) - f.reach * 0.6) / FIELDER_SPEED + (f.close ? 120 : REACT);
+      const need = Math.max(0, Math.hypot(p.x - fx, p.z - fz) - f.reach * 0.6) / FIELDER_SPEED + (rec || (f.close ? 120 : REACT));
       if (need <= p.t) { if (p.t < bestT) { bestT = p.t; bestF = f; bestP = p; } break; }
     }
   }
   if (!bestF && path.length) {
+    // Always assign the closest fielder even near the rope (so balls stopping just short never stall!)
     const e = path[path.length - 1];
-    if (Math.hypot(e.x, e.z - FIELD_C) <= ROPE_R) { bestP = e; bestF = fielders.reduce((a, f) => Math.hypot(f.x - e.x, f.z - e.z) < Math.hypot(a.x - e.x, a.z - e.z) ? f : a); }
+    bestP = e;
+    bestF = fielders.reduce((a, f) => {
+      const da = Math.hypot(a.x - e.x, a.z - e.z) + (a.catchFx && a.catchFx.dropped ? 3 : 0);
+      const df = Math.hypot(f.x - e.x, f.z - e.z) + (f.catchFx && f.catchFx.dropped ? 3 : 0);
+      return df < da ? f : a;
+    });
   }
-  if (bestF) bestF.target = { x: bestP.x, z: bestP.z };
+  if (bestF && bestP) bestF.target = { x: bestP.x, z: bestP.z };
 }
 
 // ===================== update =====================
@@ -461,7 +471,17 @@ function update(dt) {
   bloodDrops = bloodDrops.filter(d => !d.done);
   if (headHitFx) updateHeadHit(dt);
   if (keeperTake) keeperTake.t += dt;
-  if (fielders) for (const f of fielders) if (f.catchFx) f.catchFx.t += dt;
+  if (fielders) {
+    for (const f of fielders) {
+      if (!f.catchFx) continue;
+      f.catchFx.t += dt;
+      if (f.catchFx.dropped && f.catchFx.t >= 620) {
+        f.x = f.catchFx.tx;
+        f.z = f.catchFx.tz;
+        f.catchFx = null;
+      }
+    }
+  }
 
   // Pigeon chaos
   if (pigeon) {
@@ -866,9 +886,28 @@ function updateHit(dt) {
       chooseChaser();
     }
     for (const f of fielders) {
-      if (f.catchFx && f.catchFx.t < 550) continue;
+      if (f.catchFx) continue;
       const d = Math.hypot(hb.x - f.x, hb.z - f.z);
-      if (hb.bounced && hb.y < 1.2 && d < Math.min(f.reach, 1.2)) return fieldBall(f);
+      if (hb.bounced && hb.y < 1.2 && d < Math.max(0.85, Math.min(f.reach, 1.2))) return fieldBall(f);
+    }
+    // Self-healing chaser guard: ensure at least one fielder always tracks the live ball once bounced
+    if (!hb.held && !hb.ended) {
+      let hasChaser = false;
+      for (const f of fielders) {
+        if (f.target) {
+          hasChaser = true;
+          if (hb.bounced) {
+            const lead = Math.hypot(f.x - hb.x, f.z - hb.z) > 2.5 ? 120 : 0;
+            f.target = { x: hb.x + hb.vx * lead, z: hb.z + hb.vz * lead };
+          }
+        }
+      }
+      if (!hasChaser) {
+        const avail = fielders.filter(f => !f.catchFx);
+        const pool = avail.length ? avail : fielders;
+        const near = pool.reduce((a, f) => Math.hypot(f.x - hb.x, f.z - hb.z) < Math.hypot(a.x - hb.x, a.z - hb.z) ? f : a);
+        near.target = { x: hb.x, z: hb.z };
+      }
     }
   }
   for (const f of fielders) {
@@ -882,7 +921,7 @@ function updateHit(dt) {
 
 function fieldBall(f) {
   const tz = Math.abs(f.z - 0) < Math.abs(f.z + 20) ? 0 : -20;
-  const dist = Math.hypot(f.x, f.z - tz), dur = dist / THROW;
+  const dist = Math.hypot(f.x, f.z - tz), dur = Math.max(180, dist / THROW);
   const pickT = rand(380, 600);
   const tReturn = phaseT + pickT + dur;
   runners.target = Math.max(0, Math.min(3, Math.floor((tReturn - RUN_START) / RUN_TIME)));
