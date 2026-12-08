@@ -12,27 +12,80 @@
 <link rel="icon" href="icon-192.png">
 <title>Stick Cricket</title>
 <style>
-  html, body { margin:0; height:100%; overflow:hidden; background:#111; font-family:Arial, sans-serif; color:#fff;
-    touch-action:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; overscroll-behavior:none; }
-  body { display:flex; align-items:center; justify-content:center; }
-  canvas { display:block; touch-action:none; }
-  #rotate { display:none; position:fixed; inset:0; background:#1b2a1b; z-index:9; align-items:center; justify-content:center;
-    flex-direction:column; font-size:22px; text-align:center; padding:20px; }
-  #rotate div { font-size:64px; animation:spin 2s ease-in-out infinite; }
-  @keyframes spin { 50% { transform:rotate(90deg); } }
-  @media (orientation:portrait) and (max-width:700px) { #rotate { display:flex; } }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; height: 100dvh; overflow: hidden;
+    background: #111; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; color: #fff;
+    touch-action: none; -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent; overscroll-behavior: none;
+  }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  #safe-probe {
+    position: fixed; visibility: hidden; pointer-events: none;
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+             env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  }
 </style>
 </head>
 <body>
-<div id="rotate"><div>📱</div>Turn your phone sideways to play<br><small>(or tap to play anyway)</small></div>
-<canvas id="c" width="900" height="500"></canvas>
+<div id="safe-probe"></div>
+<canvas id="c"></canvas>
 <script>
 'use strict';
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
-const DPR = Math.min(window.devicePixelRatio || 1, 2);
-cv.width = 900 * DPR; cv.height = 500 * DPR; ctx.scale(DPR, DPR);
-const W = 900, H = 500;
+const safeProbe = document.getElementById('safe-probe');
 const SPEED = +(new URLSearchParams(location.search).get('speed') || 1); // for testing
+
+// ===================== viewport & responsive layout =====================
+let W = 900, H = 500, isPortrait = false;
+const safe = { top: 0, right: 0, bottom: 0, left: 0 };
+const KEEPER_CAM = { x: 0, y: 3.2, z: 5.5, th: 0, F: 538, CY: 118 };
+const sky = { x: 0, y: 0, z: 0, th: 1.05, F: 600, CY: 270 }; // overhead camera (follows the ball)
+let cam = KEEPER_CAM;
+
+function updateCameras() {
+  if (isPortrait) {
+    KEEPER_CAM.y = 3.3; KEEPER_CAM.z = 5.7;
+    KEEPER_CAM.CY = Math.round(H * 0.20 + safe.top * 0.35);
+    KEEPER_CAM.F = Math.round(Math.min(W * 1.0, H * 0.53));
+    sky.F = Math.round(W * 0.92);
+    sky.CY = Math.round(H * 0.48);
+  } else {
+    KEEPER_CAM.y = 3.2; KEEPER_CAM.z = 5.5;
+    KEEPER_CAM.CY = Math.round(H * 0.236);
+    KEEPER_CAM.F = Math.round(H * 1.076);
+    sky.F = Math.round(H * 1.2);
+    sky.CY = Math.round(H * 0.54);
+  }
+}
+
+function fit() {
+  const vw = Math.max(1, window.innerWidth), vh = Math.max(1, window.innerHeight);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = Math.round(vw * dpr);
+  cv.height = Math.round(vh * dpr);
+  cv.style.width = vw + 'px';
+  cv.style.height = vh + 'px';
+  isPortrait = vh > vw * 1.05;
+  if (isPortrait) {
+    W = 480;
+    H = Math.max(620, Math.round(480 * vh / vw));
+  } else {
+    if (vw / vh >= 1.52) {
+      H = 500;
+      W = Math.round(500 * vw / vh);
+    } else {
+      W = 760;
+      H = Math.round(760 * vh / vw);
+    }
+  }
+  const cs = getComputedStyle(safeProbe);
+  safe.top = (parseFloat(cs.paddingTop) || 0) * H / vh;
+  safe.right = (parseFloat(cs.paddingRight) || 0) * W / vw;
+  safe.bottom = (parseFloat(cs.paddingBottom) || 0) * H / vh;
+  safe.left = (parseFloat(cs.paddingLeft) || 0) * W / vw;
+  updateCameras();
+  updateUI();
+}
 
 // ===================== world & rules =====================
 // Metres. Striker's stumps at z=0, bowler's stumps at z=-20. +x = off side for a right-hander, y = up.
@@ -55,10 +108,6 @@ const FIELDS = {
 };
 const TOL = [0.88, 0.8, 0.62]; // timing windows shrink each over
 
-// ===================== cameras =====================
-const KEEPER_CAM = { x: 0, y: 3.2, z: 5.5, th: 0, F: 538, CY: 118 };
-const sky = { x: 0, y: 0, z: 0, th: 1.05, F: 600, CY: 270 }; // overhead camera (follows the ball)
-let cam = KEEPER_CAM;
 function P(x, y, z, c = cam) {
   const vx = x - c.x, vy = y - c.y, vz = z - c.z, s = Math.sin(c.th), co = Math.cos(c.th);
   const d = -vy * s - vz * co; if (d < 0.6) return null;
@@ -70,27 +119,118 @@ function setSky(tx, tz) { const D = SKY_D; sky.x = tx; sky.y = D * Math.sin(sky.
 
 // ===================== state =====================
 let hints = localStorage.getItem('stickHints') === '1', hint = null;
-let state = 'menu', paused = false, best = +(localStorage.getItem('stickBest') || 0);
+let haptics = localStorage.getItem('stickHaptics') !== '0';
+let state = 'menu', paused = false, showHelp = false, best = +(localStorage.getItem('stickBest') || 0);
 let score = 0, wickets = 0, balls = 0, thisOver = [], bowlerOf = [], bowler, ball, swing, hb, fielders, runners, phase, phaseT, timers = [];
 let msg = '', msg2 = '', msgColor = '#fff', msgTimer = 0, banner = null, aimFx = null, particles = [], stumpsHit = null, lastResult = null;
+
+// Feel, immersion & comedy state
+let hitStop = 0, shake = { t: 0, dur: 1, mag: 0 };
+let ballTrail = [], crowdCheer = 0, hawkEye = null, spectatorFx = null;
+let umpire = { pose: 'idle', t: 0 };
+let bubbles = [], pigeon = null, streaker = null, duck = null;
+let sixStreak = 0, bowlerEmote = null, batEmote = null, milestones = {}, seenPigeon = false, seenStreaker = false;
+let drag = null;
+
 const rand = (a, b) => a + Math.random() * (b - a);
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 const after = (ms, fn) => timers.push({ t: ms, fn });
+function buzz(pat) { if (haptics && navigator.vibrate) try { navigator.vibrate(pat); } catch (_) {} }
+function triggerShake(mag, dur = 200) { if (mag >= shake.mag || shake.t <= 0) shake = { t: dur, dur, mag }; }
+
+function quip(text, wx, wy, wz, dur = 1800, bg = '#fff', fg = '#111') {
+  bubbles.push({ text, wx, wy, wz, t: dur, max: dur, bg, fg });
+  if (bubbles.length > 4) bubbles.shift();
+}
+function quipScreen(text, sx, sy, dur = 1800, bg = '#fff', fg = '#111') {
+  bubbles.push({ text, sx, sy, t: dur, max: dur, bg, fg });
+  if (bubbles.length > 4) bubbles.shift();
+}
+
+// Drifting sky clouds
+const CLOUDS = Array.from({ length: 6 }, (_, i) => ({
+  x: i * 0.22 + rand(-0.04, 0.04),
+  y: rand(0.14, 0.65),
+  s: rand(0.7, 1.35),
+  v: rand(0.004, 0.009)
+}));
+
+// ===================== UI hit rects =====================
+const BLOCK_R = 42;
+const UI = { pause: {}, hint: {}, help: {}, playBtn: {}, helpBtn: {}, hintBtn: {}, hapBtn: {}, closeHelp: {} };
+function padGeom() {
+  const r = Math.min(94, W * 0.205);
+  return { x: W / 2, y: H - safe.bottom - Math.max(r + 22, H * 0.145), r, blockR: Math.round(r * 0.36) };
+}
+function updateUI() {
+  const topY = Math.round(safe.top + 10);
+  const rightX = Math.round(W - safe.right - 10);
+  const sz = isPortrait ? 44 : 50;
+  UI.pause = { x: rightX - sz, y: topY, w: sz, h: sz };
+  UI.hint = { x: rightX - sz * 2 - 8, y: topY, w: sz, h: sz };
+  UI.help = { x: rightX - sz * 3 - 16, y: topY, w: sz, h: sz };
+  const btnW = isPortrait ? Math.min(280, W - 80) : 260;
+  const cx = W / 2;
+  const playY = isPortrait ? Math.round(H * 0.56) : Math.round(H * 0.55);
+  UI.playBtn = { x: cx - btnW / 2, y: playY, w: btnW, h: 60 };
+  const pillW = Math.round((btnW - 12) / 2);
+  UI.helpBtn = { x: cx - btnW / 2, y: playY + 76, w: pillW, h: 44 };
+  UI.hintBtn = { x: cx + 6, y: playY + 76, w: pillW, h: 44 };
+  UI.hapBtn = { x: cx - 95, y: playY + 132, w: 190, h: 36 };
+  const cardW = isPortrait ? Math.min(430, W - 36) : Math.min(620, W - 80);
+  const cardH = isPortrait ? Math.min(540, H - 100) : Math.min(390, H - 60);
+  UI.closeHelp = { x: cx - 90, y: (H + cardH) / 2 - 58, w: 180, h: 44, cardW, cardH };
+}
+function inRect(x, y, r, pad = 4) { return x >= r.x - pad && x <= r.x + r.w + pad && y >= r.y - pad && y <= r.y + r.h + pad; }
+
+// ===================== match & ball setup =====================
+function setupPreview() {
+  bowlerOf = [PACE1, SPINNERS[0], PACE2];
+  fielders = FIELDS.pace.map(([name, x, z, reach]) => ({ name, x, z, hx: x, hz: z, reach: reach || 1.4, close: !!reach || Math.hypot(x, z) < 5, target: null, run: 0 }));
+  bowler = { z: -24, t: 0, released: false, bw: PACE1 };
+  runners = { s: 0, target: null };
+  ball = { active: false, done: false, x: -0.6, y: 2.2, z: -19.3, bounceZ: -5, bounceX: 0, endX: 0, endY: 0.5, len: 'GOOD', bounced: false, over: 0 };
+}
 
 function newInnings() {
   score = 0; wickets = 0; balls = 0; thisOver = [];
   bowlerOf = [PACE1, SPINNERS[Math.floor(Math.random() * 2)], PACE2];
-  timers = []; particles = []; msgTimer = 0;
+  timers = []; particles = []; bubbles = []; msgTimer = 0;
+  sixStreak = 0; bowlerEmote = null; batEmote = null; milestones = {};
+  seenPigeon = false; seenStreaker = false; streaker = null; duck = null;
+  showHelp = false; paused = false;
   state = 'play'; newBall();
 }
 
 function newBall() {
   const over = Math.floor(balls / 6), bw = bowlerOf[over];
-  if (balls % 6 === 0) { thisOver = []; banner = { t: 2200, over: over + 1, bw }; }
+  if (balls % 6 === 0) {
+    thisOver = [];
+    banner = { t: 2300, over: over + 1, bw, dusk: over === 2 };
+    // Streaker cameo between overs (once per innings, on Over 2 or 3)
+    if (over >= 1 && !seenStreaker && (over === 2 || Math.random() < 0.55)) {
+      seenStreaker = true;
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      streaker = { x: -dir * 26, z: rand(-14, -9), dir, t: 0, quipped: false };
+      banner.t = 2900;
+    }
+  }
   cam = KEEPER_CAM; stumpsHit = null; aimFx = null; hb = null;
+  hawkEye = null; spectatorFx = null; ballTrail = []; duck = null;
+  umpire = { pose: 'idle', t: 0 };
+  bowlerEmote = sixStreak >= 2 ? { type: 'grumpy', t: 0 } : null;
+  if (sixStreak >= 2) quip(pick(["I'm telling the captain.", "Can I bowl underarm?", "This pitch is a road!"]), -0.6, 1.9, -22, 2200, '#ffe8e8', '#700');
   fielders = FIELDS[bw.kind].map(([name, x, z, reach]) => ({ name, x, z, hx: x, hz: z, reach: reach || 1.4, close: !!reach || Math.hypot(x, z) < 5, target: null, run: 0 }));
   bowler = { z: bw.from, t: 0, released: false, bw };
   runners = { s: 0, target: null };
+  // Rare pitch pigeon (~22% chance, guaranteed by ball 4 if unseen)
+  pigeon = null;
+  if ((!seenPigeon && balls === 3) || Math.random() < 0.22) {
+    seenPigeon = true;
+    const side = Math.random() < 0.5 ? -1 : 1;
+    pigeon = { x: side * rand(2.6, 6.5), y: 0, z: rand(-14, -4.5), vx: -side * 0.0005, vy: 0, vz: rand(-0.0003, 0.0003), scared: false, t: 0 };
+  }
   const r = Math.random(), len = r < 0.3 ? 'FULL' : r < 0.65 ? 'GOOD' : 'SHORT';
   const line = ['OFF', 'MIDDLE', 'LEG'][Math.floor(Math.random() * 3)];
   const bounceZ = { FULL: rand(-2.7, -1.7), GOOD: rand(-6.5, -4.5), SHORT: rand(-11, -8.5) }[len];
@@ -99,8 +239,8 @@ function newBall() {
   const endX = { OFF: rand(0.33, 0.6), MIDDLE: rand(-0.08, 0.08), LEG: rand(-0.6, -0.33) }[line];
   const turn = bw.kind === 'spin' ? bw.turn * rand(0.7, 1.3) : rand(-bw.turn, bw.turn);
   const bounceX = endX - turn * (0 - bounceZ);
-  ball = { active: false, done: false, x: -0.6, y: 2.2, z: -19.3, rx: -0.6, ry: 2.2, rz: -19.3, speed: rand(...bw.speed) + over * 0.001,
-           bounceZ, bounceX, endX, endY, len, bounced: false, padChecked: false, swung: false,
+  ball = { active: false, done: false, over, x: -0.6, y: 2.2, z: -19.3, rx: -0.6, ry: 2.2, rz: -19.3, speed: rand(...bw.speed) + over * 0.001,
+           bounceZ, bounceX, endX, endY, len, bounced: false, padChecked: false, swung: false, lastDtRaw: 0,
            loop: bw.kind === 'spin' ? rand(0.35, 0.6) : 0.08, swing: 0, swingName: '' };
   if (bw.swing && Math.random() < 0.65) { // the medium-fast bowler swings most balls, both ways
     const out = Math.random() < 0.55; ball.swing = (out ? 1 : -1) * rand(0.22, 0.42); ball.swingName = out ? 'outswinger' : 'inswinger';
@@ -138,13 +278,13 @@ function naturalAngles(x, len) {
 // ----- coaching hints -----
 function ballDesc(x, len) {
   const side = x > 0.22 ? 'outside off' : x < -0.18 ? 'on your pads' : 'on the stumps';
-  return { FULL: 'Full ball', GOOD: 'Good length ball', SHORT: 'Short ball' }[len] + ' ' + side;
+  return { FULL: 'Full ball', GOOD: 'Good length', SHORT: 'Short ball' }[len] + ' ' + side;
 }
 function shotAdvice(a) {
-  if (Math.abs(a) > 2.2) return a > 0 ? 'a late cut (tap down-right)' : 'a leg glance (tap down-left)';
-  if (Math.abs(a) < 0.3) return 'a straight drive (tap up)';
-  if (a > 0) return a > 1.2 ? 'a cut (tap right)' : 'a cover drive (tap up-right)';
-  return a < -1.2 ? 'a pull (tap left)' : 'a flick to leg (tap up-left)';
+  if (Math.abs(a) > 2.2) return a > 0 ? 'late cut (down-right)' : 'leg glance (down-left)';
+  if (Math.abs(a) < 0.3) return 'straight drive (up)';
+  if (a > 0) return a > 1.2 ? 'cut (right)' : 'cover drive (up-right)';
+  return a < -1.2 ? 'pull (left)' : 'flick to leg (up-left)';
 }
 function timingHint(dt, tol, dtRaw) {
   const e = Math.abs(dt), ms = Math.round(Math.abs(dtRaw) / SPEED);
@@ -155,35 +295,43 @@ function timingHint(dt, tol, dtRaw) {
 }
 function shotHint(opt) {
   const x = ballPos(BAT_Z).x, nat = naturalAngles(x, ball.len), d = ballDesc(x, ball.len) + (ball.swingName ? ' (' + ball.swingName + ')' : '');
-  const best = shotAdvice(nat[0]);
-  if (!opt) return ['No shot. ' + d + ': try ' + best, '#fc6'];
-  if (opt.block) return ['Blocked: safe. ' + d + ': to score, try ' + best, '#ccc'];
+  const bestShot = shotAdvice(nat[0]);
+  if (!opt) return ['No shot. ' + d + ': try ' + bestShot, '#fc6'];
+  if (opt.block) return ['Blocked: safe. ' + d + ': try ' + bestShot, '#ccc'];
   if (shotType(opt.ang) === 'ramp') {
-    if (bowler.bw.kind !== 'pace') return ['Risky ramp: spin is too slow to ramp. Try ' + best, '#f77'];
-    if (ball.len === 'FULL') return ['Risky ramp: too full to get under. Try ' + best, '#fc6'];
-    return ['Ramp ✓ (pace and some bounce)', '#7f7'];
+    if (bowler.bw.kind !== 'pace') return ['Risky ramp: spin is too slow. Try ' + bestShot, '#f77'];
+    if (ball.len === 'FULL') return ['Risky ramp: too full. Try ' + bestShot, '#fc6'];
+    return ['Ramp ✓ (pace and bounce)', '#7f7'];
   }
   const diff = Math.min(...nat.map(n => Math.abs(wrap(opt.ang - n))));
   if (diff < 0.6) return ['Right shot ✓ (' + d.toLowerCase() + ')', '#7f7'];
-  return [(diff < 1.2 ? 'Not quite the shot. ' : 'Wrong shot! ') + d + ': try ' + best, diff < 1.2 ? '#fc6' : '#f77'];
+  return [(diff < 1.2 ? 'Close shot. ' : 'Wrong shot! ') + d + ': try ' + bestShot, diff < 1.2 ? '#fc6' : '#f77'];
 }
 
-// called on tap: { block: true } or { ang }
+// called on tap/swipe: { block: true } or { ang }
 function swingAt(opt) {
-  if (state !== 'play' || paused || swing || phase === 'hit' || phase === 'dead') return;
+  if (state !== 'play' || paused || showHelp || swing || phase === 'hit' || phase === 'dead' || phase === 'appeal') return;
   const tol = TOL[Math.floor(balls / 6)];
   swing = { t: 0, type: opt.block ? 'block' : shotType(opt.ang), ang: opt.ang };
-  if (!ball.active) return; // practice swing during the run-up
+  if (!ball.active) { buzz([6]); return; } // practice swing during run-up (resets cleanly)
   ball.swung = true;
-  const dtRaw = (TIMING_Z - ball.z) / ball.speed; // ms until the ideal contact point by the front pad (+ early, - late)
-  // judge timing by how far the ball is from the bat, scaled to medium pace: slow spin is no stricter
-  // than pace in what you see, and express pace is a little tighter
+  const dtRaw = (TIMING_Z - ball.z) / ball.speed; // ms until ideal contact point (+ early, - late)
   const dt = dtRaw * Math.max(0.6, Math.min(1.35, ball.speed / 0.022));
+  ball.lastDtRaw = dtRaw;
   const err0 = Math.abs(dt);
   hint = { lines: [timingHint(dt, tol, dtRaw), shotHint(opt)] };
-  if (err0 > 150 * tol || ball.z > BAT_Z + 0.3) return; // missed – ball carries on to pads / stumps
+  if (err0 > 150 * tol || ball.z > BAT_Z + 0.3) {
+    buzz([8]);
+    // Sledging on a wild air-swing
+    if (Math.random() < 0.65) {
+      const kPos = fielders[0];
+      if (dt > 110) quip(pick(["Playing tomorrow's ball?", "Bit keen there, champ!", "Swing and a breeze!"]), 0.35, 1.3, kPos.z, 1500);
+      else if (dt < -90) quip(pick(["Still in the car park?", "Already in my gloves!", "Late to the party!"]), 0.35, 1.3, kPos.z, 1500);
+    }
+    return; // missed – ball carries on to pads / stumps
+  }
   const hx = ball.x, hy = ball.y, hz = ball.z;
-  let ang, h, vy, label, kind;
+  let ang, h, vy, kind;
   if (opt.block) {
     ang = rand(-0.5, 0.5); h = rand(0.003, 0.007); vy = 0; kind = 'block';
   } else {
@@ -191,9 +339,9 @@ function swingAt(opt) {
     const diff = Math.min(...nat.map(n => Math.abs(wrap(opt.ang - n))));
     let q = diff < 0.6 ? 0 : diff < 1.2 ? 1 : 2;
     const ramp = swing.type === 'ramp';
-    if (ramp) q = bowler.bw.kind === 'pace' ? (ball.len === 'FULL' ? 1 : 0) : 2; // ramp needs pace and a bit of bounce
+    if (ramp) q = bowler.bw.kind === 'pace' ? (ball.len === 'FULL' ? 1 : 0) : 2;
     const err = err0 + [0, 20, 45][q] * tol + (Math.abs(opt.ang) > 2.2 ? 15 : 0);
-    ang = opt.ang + Math.max(-0.5, Math.min(0.5, -dt / 110 * 0.5)) + rand(-0.12, 0.12); // early = squarer on leg side
+    ang = opt.ang + Math.max(-0.5, Math.min(0.5, -dt / 110 * 0.5)) + rand(-0.12, 0.12);
     if (ramp) {
       ang = opt.ang + rand(-0.35, 0.35);
       if (err < 40 * tol && q === 0) { kind = 'ramp'; h = rand(0.03, 0.034); vy = rand(0.015, 0.018); }
@@ -209,8 +357,20 @@ function swingAt(opt) {
   }
   hb = { x: hx, y: hy, z: hz, vx: Math.sin(ang) * h, vz: -Math.cos(ang) * h, vy, bounced: false, held: null, kind, t: 0 };
   ball.active = false; ball.done = true;
-  phase = 'hit'; phaseT = 0;
-  const p = P(hx, hy, hz); if (p && (kind === 'loft' || kind === 'strong')) burst(p.x, p.y, '#ff0');
+  phase = 'hit'; phaseT = 0; ballTrail = [];
+  // Tactile feedback: hit-stop, screen shake, haptics, burst
+  if (kind === 'loft' || kind === 'ramp') {
+    hitStop = 46; triggerShake(6.5, 240); buzz([26]);
+    if (kind === 'ramp') quip(pick(["Oi, watch the lid!", "That's just rude!"]), 0.35, 1.3, fielders[0].z, 1500);
+  } else if (kind === 'strong') {
+    hitStop = 22; triggerShake(3.2, 140); buzz([14]);
+  } else if (kind === 'block') {
+    buzz([8]);
+    if (Math.random() < 0.35) quip(pick(["Test match starts Thursday.", "Solid wall, Geoffrey!"]), 0.35, 1.3, fielders[0].z, 1500);
+  } else {
+    buzz([10]);
+  }
+  const p = P(hx, hy, hz); if (p && (kind === 'loft' || kind === 'strong' || kind === 'ramp')) burst(p.x, p.y, kind === 'loft' || kind === 'ramp' ? '#ffe066' : '#fff', kind === 'loft' ? 36 : 22);
   chooseChaser();
 }
 
@@ -243,7 +403,7 @@ function chooseChaser() {
       if (need <= p.t) { if (p.t < bestT) { bestT = p.t; bestF = f; bestP = p; } break; }
     }
   }
-  if (!bestF && path.length) { // nobody gets there in time: nearest fielder walks to where it stops
+  if (!bestF && path.length) {
     const e = path[path.length - 1];
     if (Math.hypot(e.x, e.z - FIELD_C) <= ROPE_R) { bestP = e; bestF = fielders.reduce((a, f) => Math.hypot(f.x - e.x, f.z - e.z) < Math.hypot(a.x - e.x, a.z - e.z) ? f : a); }
   }
@@ -253,26 +413,85 @@ function chooseChaser() {
 // ===================== update =====================
 function update(dt) {
   dt *= SPEED;
+  // Ambient sky clouds
+  for (const c of CLOUDS) { c.x += c.v * dt / 1000; if (c.x > 1.2) c.x = -0.2; }
   if (msgTimer > 0) msgTimer -= dt;
   if (banner && (banner.t -= dt) <= 0) banner = null;
   if (aimFx) aimFx.t -= dt;
-  particles.forEach(p => { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 0.0008 * dt; p.life -= dt; });
+  if (crowdCheer > 0) crowdCheer -= dt;
+  if (shake.t > 0) shake.t = Math.max(0, shake.t - dt);
+  umpire.t += dt;
+  if (bowlerEmote) bowlerEmote.t += dt;
+  if (batEmote) { batEmote.t += dt; if (batEmote.t > 2200) batEmote = null; }
+  if (spectatorFx) spectatorFx.t += dt;
+  if (duck) { duck.t += dt; duck.x += 0.0012 * dt; }
+  particles.forEach(p => { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += (p.g || 0.0008) * dt; p.life -= dt; });
   particles = particles.filter(p => p.life > 0);
+  bubbles.forEach(b => b.t -= dt);
+  bubbles = bubbles.filter(b => b.t > 0);
+  ballTrail.forEach(p => p.life -= dt);
+  ballTrail = ballTrail.filter(p => p.life > 0);
   if (stumpsHit) stumpsHit.t += dt;
+
+  // Pigeon chaos
+  if (pigeon) {
+    pigeon.t += dt;
+    if (!pigeon.scared) {
+      pigeon.x += pigeon.vx * dt; pigeon.z += pigeon.vz * dt;
+      if (Math.abs(pigeon.x) > 10) pigeon.vx *= -1;
+      const bx = hb ? hb.x : ball.active ? ball.x : 999;
+      const bz = hb ? hb.z : ball.active ? ball.z : 999;
+      if (Math.hypot(bx - pigeon.x, bz - pigeon.z) < 4.5) {
+        pigeon.scared = true;
+        pigeon.vx = (pigeon.x >= bx ? 1 : -1) * 0.011;
+        pigeon.vy = 0.009; pigeon.vz = -0.004;
+        quip(pick(['SQUAWK!', 'COO-AAH!']), pigeon.x, 1.2, pigeon.z, 1300, '#fffbe6', '#333');
+      }
+    } else {
+      pigeon.x += pigeon.vx * dt; pigeon.y += pigeon.vy * dt; pigeon.z += pigeon.vz * dt;
+      if (pigeon.y > 22) pigeon = null;
+    }
+  }
+
+  // Streaker between overs
+  if (streaker) {
+    streaker.t += dt;
+    streaker.x += streaker.dir * 0.018 * dt;
+    if (!streaker.quipped && Math.abs(streaker.x) < 12) {
+      streaker.quipped = true;
+      quip('WOOHOO!', streaker.x, 2.0, streaker.z, 1300, '#ffe0f0', '#b00');
+      quip('HEY! STOP!', streaker.x - streaker.dir * 5.5, 2.0, streaker.z + 0.6, 1300, '#e6f0ff', '#124');
+    }
+    if (Math.abs(streaker.x) > 36) streaker = null;
+  }
+
   if (state !== 'play') return;
   for (const t of timers.slice()) if ((t.t -= dt) <= 0) { timers.splice(timers.indexOf(t), 1); t.fn(); }
   phaseT += dt;
-  if (swing) swing.t += dt;
+  if (swing) {
+    swing.t += dt;
+    if (!ball.active && phase === 'runup' && swing.t > 320) swing = null; // reset practice swing!
+  }
 
   if (phase === 'runup') {
     bowler.t += dt;
-    if (!banner || banner.t < 900) bowler.z += (bowler.bw.kind === 'spin' ? 0.0045 : 0.0075) * dt;
-    if (bowler.z >= -19.9) { phase = 'delivery'; bowler.released = true; bowler.t = 0; ball.active = true; hint = null; }
-  } else { bowler.t += dt; if (bowler.z < -17.5) bowler.z += 0.003 * dt; }
+    const waitForBanner = banner && banner.t >= 900;
+    const waitForStreaker = streaker && Math.abs(streaker.x) < 15;
+    if (!waitForBanner && !waitForStreaker) bowler.z += (bowler.bw.kind === 'spin' ? 0.0045 : 0.0075) * dt;
+    if (bowler.z >= -19.9) { phase = 'delivery'; bowler.released = true; bowler.t = 0; ball.active = true; hint = null; swing = null; }
+  } else if (phase !== 'dead' || !bowlerEmote) {
+    bowler.t += dt;
+    if (bowler.z < -17.5) bowler.z += 0.003 * dt;
+  }
+
+  if (phase === 'appeal' && hawkEye) {
+    hawkEye.t += dt;
+  }
 
   if (phase === 'delivery' && ball.active) {
     ball.z += ball.speed * dt;
     Object.assign(ball, ballPos(ball.z));
+    ballTrail.push({ x: ball.x, y: ball.y, z: ball.z, life: 160, max: 160, color: ball.swing ? '#ffaa88' : '#ff6666' });
     if (ball.z > ball.bounceZ) ball.bounced = true;
     // pads (LBW check)
     if (!ball.padChecked && ball.z >= PAD_Z) {
@@ -283,10 +502,17 @@ function update(dt) {
     }
     if (ball.z >= 0 && ball.z < 0.4 && Math.abs(ball.x) < STUMP_HALF && ball.y < STUMP_H) {
       ball.active = false; stumpsHit = { t: 0 };
-      const p = P(0, STUMP_H, 0); if (p) burst(p.x, p.y, '#fa0');
+      triggerShake(9, 320); buzz([40, 30, 60]);
+      const p = P(0, STUMP_H, 0); if (p) burst(p.x, p.y, '#fa0', 36);
+      umpire = { pose: 'out', t: 0 };
+      quip(ball.swung ? pick(["Fresh air!", "Timber!!", "Cleaned him up!"]) : pick(["Brilliant leave, mate.", "Left a straight one!"]), 0.35, 1.3, fielders[0].z, 1900);
       return endBall('W', 'BOWLED!', '#f55', ball.swung ? 'Missed a straight one' : 'Left a straight one!');
     }
-    if (ball.z >= fielders[0].z - 0.2) { ball.active = false; return endBall(0, ball.swung ? 'Missed it' : 'Left alone', '#aaa', 'Dot ball'); }
+    if (ball.z >= fielders[0].z - 0.2) {
+      ball.active = false;
+      if (!ball.swung && Math.random() < 0.4) quip(pick(["Good carry!", "Nothing doing."]), 0.35, 1.3, fielders[0].z, 1300);
+      return endBall(0, ball.swung ? 'Missed it' : 'Left alone', '#aaa', 'Dot ball');
+    }
   }
 
   if (phase === 'hit') updateHit(dt);
@@ -294,37 +520,93 @@ function update(dt) {
 
 function lbw() {
   ball.active = false;
-  const ex = ball.endX, ey = ball.endY; // where it was heading at the stumps
+  phase = 'appeal'; phaseT = 0;
+  const ex = ball.endX, ey = ball.endY;
+  const pitchOutLeg = ball.bounceX < -STUMP_HALF;
+  const impactOutOff = ball.swung && ball.x > STUMP_HALF;
   const wouldHit = Math.abs(ex) < STUMP_HALF && ey < STUMP_H;
   let why = null;
-  if (ball.bounceX < -STUMP_HALF) why = 'Pitched outside leg';
-  else if (ball.swung && ball.x > STUMP_HALF) why = 'Hit outside off, playing a shot';
+  if (pitchOutLeg) why = 'Pitched outside leg';
+  else if (impactOutOff) why = 'Impact outside off, playing a shot';
   else if (!wouldHit) why = ey >= STUMP_H ? 'Going over the top' : 'Missing the stumps';
-  if (why) endBall(0, 'NOT OUT', '#9f9', why);
-  else endBall('W', 'LBW! OUT', '#f55', 'Plumb, hitting the stumps');
+
+  // Build Hawk-Eye trajectory samples from pitch spot through pad to stumps
+  const pts = [];
+  for (let i = 0; i <= 16; i++) {
+    const z = ball.bounceZ + (0.15 - ball.bounceZ) * (i / 16);
+    const pos = ballPos(Math.min(0, z));
+    pts.push({ x: pos.x, y: pos.y, z });
+  }
+  hawkEye = {
+    t: 0, dur: 950, resolved: false, isOut: !why, why,
+    pitch: { x: ball.bounceX, y: 0.04, z: ball.bounceZ },
+    impact: { x: ball.x, y: ball.y, z: ball.z },
+    stumps: { x: ex, y: Math.max(0.04, ey), z: 0 },
+    pts,
+    pills: [
+      ['PITCHING', pitchOutLeg ? 'OUTSIDE LEG' : 'IN LINE', !pitchOutLeg],
+      ['IMPACT', impactOutOff ? 'OUTSIDE OFF' : 'IN LINE', !impactOutOff],
+      ['WICKETS', wouldHit ? 'HITTING' : (ey >= STUMP_H ? 'OVER TOP' : 'MISSING'), wouldHit]
+    ]
+  };
+  umpire = { pose: 'thinking', t: 0 };
+  bowlerEmote = { type: 'appeal', t: 0 };
+  quip('HOWZAT?!', -0.6, 2.0, bowler.z, 1000, '#ffe066', '#111');
+  quip('HOWZAT?!', 0.35, 1.35, fielders[0].z, 1000, '#ffe066', '#111');
+  say('HOWZAT?!', '#ffe066', 'Umpire is checking...', 1000);
+  buzz([15, 45, 15]);
+
+  after(980, () => {
+    if (!hawkEye) return;
+    hawkEye.resolved = true;
+    if (why) {
+      umpire = { pose: 'notout', t: 0 };
+      bowlerEmote = { type: 'grumpy', t: 0 };
+      quip(pick(["Close one!", "That was miles high!"]), 0.35, 1.35, fielders[0].z, 1400);
+      endBall(0, 'NOT OUT', '#9f9', why);
+    } else {
+      umpire = { pose: 'out', t: 0 };
+      triggerShake(6, 220); buzz([40, 30, 60]);
+      endBall('W', 'LBW! OUT', '#f55', 'Plumb, hitting the stumps');
+    }
+  });
 }
 
 function updateHit(dt) {
   if (phaseT > 350 && cam === KEEPER_CAM) cam = sky;
-  // batsmen run while the ball is live; they only complete safe runs
   if (phaseT > RUN_START && hb.kind !== 'block' || runners.target !== null || phaseT > 900) {
     const goal = runners.target !== null ? runners.target : 3;
     const step = dt / RUN_TIME;
     runners.s = runners.s < goal ? Math.min(goal, runners.s + step) : Math.max(goal, runners.s - step);
   }
-  if (hb.held) { // ball thrown back in
+  if (hb.held) {
     const h = hb.held; h.t += dt;
-    const k = Math.max(0, Math.min(1, (h.t - (h.pick || 0)) / h.dur)); // pick-up first, then the throw
+    const k = Math.max(0, Math.min(1, (h.t - (h.pick || 0)) / h.dur));
     const loop = Math.min(9, Math.hypot(h.tx - h.fx, h.tz - h.fz) * 0.14);
     hb.x = h.fx + (h.tx - h.fx) * k; hb.z = h.fz + (h.tz - h.fz) * k;
     hb.y = h.t < (h.pick || 0) ? 0.5 + 0.7 * Math.min(1, h.t / (h.pick || 1)) : 1.2 + Math.sin(k * Math.PI) * loop;
     if (k >= 1 && runners.s === runners.target && !hb.ended) { hb.ended = true; finishRuns(); }
   } else {
     stepBall(hb, dt); hb.t += dt;
+    const trailCol = (hb.kind === 'loft' || hb.kind === 'ramp') ? '#ffe066' : hb.kind === 'strong' ? '#ffffff' : '#dddddd';
+    ballTrail.push({ x: hb.x, y: hb.y, z: hb.z, life: hb.kind === 'loft' || hb.kind === 'ramp' ? 380 : 220, max: hb.kind === 'loft' || hb.kind === 'ramp' ? 380 : 220, color: trailCol });
     const out = Math.hypot(hb.x, hb.z - FIELD_C) > ROPE_R;
     if (out) {
       hb.ended = true; hb.vx *= 0.05; hb.vz *= 0.05;
       const six = !hb.bounced;
+      umpire = { pose: six ? 'six' : 'four', t: 0 };
+      crowdCheer = 2200;
+      triggerShake(six ? 6 : 3.5, 220);
+      buzz(six ? [20, 30, 45] : [18, 25, 25]);
+      if (six) {
+        const ang = Math.atan2(hb.x, FIELD_C - hb.z);
+        const sx = Math.sin(ang) * (ROPE_R + 10), sz = FIELD_C - Math.cos(ang) * (ROPE_R + 10);
+        const caught = Math.random() < 0.5;
+        spectatorFx = { x: sx, y: 2.8, z: sz, caught, t: 0 };
+        quip(caught ? pick(["SIGN HIM UP!", "ONE-HANDED!", "CROWD CATCH!"]) : pick(["MY PINT!", "DROPPED MY PIE!", "OH NO MY BEER!"]), sx, 4.9, sz, 1800, caught ? '#eaffea' : '#fff4d6', '#111');
+        const sp = P(sx, 3.0, sz);
+        if (sp && !caught) burst(sp.x, sp.y, '#f4b41a', 26, 0.0012);
+      }
       return endBall(six ? 6 : 4, six ? 'SIX!' : 'FOUR!', six ? '#ff0' : '#0ff', describe(), true);
     }
     // fielders
@@ -333,34 +615,34 @@ function updateHit(dt) {
       if (!hb.bounced && hb.y < 2.4 && d < f.reach && !f.dropped && !(hb.kind === 'ramp' && hb.t < 320)) {
         if (Math.random() < (f.close ? (Math.hypot(f.x, f.z) > 3 ? 0.55 : 0.78) : 0.9)) {
           hb.held = { fx: hb.x, fz: hb.z, tx: f.x, tz: f.z, t: 0, dur: 1 }; hb.ended = true; f.target = null;
+          umpire = { pose: 'out', t: 0 }; crowdCheer = 1400; buzz([35, 30, 50]);
+          quip(pick(["GOT HIM!", "EASY!", "IN THE BUCKET!"]), f.x, 1.9, f.z, 1500);
           return endBall('W', 'CAUGHT!', '#f55', 'by ' + f.name, true);
         }
         f.dropped = true; say('DROPPED!', '#fc6', f.name + ' puts it down', 1200);
+        quip(pick(["Sun was in my eyes!", "Butterfingers!", "Too hot to handle!"]), f.x, 1.9, f.z, 1500, '#fff4d6', '#520');
         hb.vx *= 0.25; hb.vz *= 0.25; hb.vy = 0.001; hb.bounced = true; chooseChaser();
       }
       if (hb.bounced && hb.y < 1.2 && d < Math.min(f.reach, 1.2)) return fieldBall(f);
     }
   }
-  // move the chaser
   for (const f of fielders) {
     if (!f.target) continue;
     const dx = f.target.x - f.x, dz = f.target.z - f.z, d = Math.hypot(dx, dz);
     if (phaseT < (f.close ? 120 : REACT)) continue;
     if (d > 0.05) { const m = Math.min(d, FIELDER_SPEED * dt); f.x += dx / d * m; f.z += dz / d * m; f.run += dt; }
-    if (d < 0.3 && hb.bounced && !hb.held) f.target = { x: hb.x, z: hb.z }; // chase a ball that keeps rolling
+    if (d < 0.3 && hb.bounced && !hb.held) f.target = { x: hb.x, z: hb.z };
   }
 }
 
 function fieldBall(f) {
-  // throw to the end the batsmen are running to
-  const toEnd = Math.floor(runners.s) % 2 === 0 ? -20 : 0;
-  const tz = Math.abs(f.z - 0) < Math.abs(f.z + 20) ? 0 : -20; // nearest stumps
+  const tz = Math.abs(f.z - 0) < Math.abs(f.z + 20) ? 0 : -20;
   const dist = Math.hypot(f.x, f.z - tz), dur = dist / THROW;
-  const pick = rand(380, 600); // gather the ball and set to throw
-  const tReturn = phaseT + pick + dur;
+  const pickT = rand(380, 600);
+  const tReturn = phaseT + pickT + dur;
   runners.target = Math.max(0, Math.min(3, Math.floor((tReturn - RUN_START) / RUN_TIME)));
   if (hb.kind === 'block' && runners.target > 1) runners.target = 1;
-  hb.held = { fx: f.x, fz: f.z, tx: 0.3, tz, t: 0, pick, dur }; f.target = null;
+  hb.held = { fx: f.x, fz: f.z, tx: 0.3, tz, t: 0, pick: pickT, dur }; f.target = null;
 }
 
 function finishRuns() {
@@ -376,16 +658,38 @@ function describe() {
   return name;
 }
 
-function endBall(result, text, color, sub, keepCam) {
+function endBall(result, label, color, sub, keepCam) {
   if (phase === 'dead') return;
   if (!ball.swung && !hint) hint = { lines: [['You left it', '#ccc'], shotHint(null)] };
   phase = 'dead'; ball.done = true;
   balls++;
-  if (result === 'W') wickets++; else score += result;
+  const prevScore = score;
+  if (result === 'W') {
+    wickets++; sixStreak = 0;
+    bowlerEmote = { type: 'airplane', t: 0 };
+    if (score === 0) {
+      sub = 'OUT FOR A DUCK! 🦆';
+      duck = { x: -2.2, z: -2.4, t: 0 };
+      quip('QUACK!', -1.2, 0.7, -2.4, 1500, '#fff7aa', '#530');
+    }
+  } else {
+    score += result;
+    sixStreak = result === 6 ? sixStreak + 1 : 0;
+    // Milestone bat raise (25 / 50)
+    for (const m of [25, 50, 75]) {
+      if (prevScore < m && score >= m && !milestones[m]) {
+        milestones[m] = true;
+        batEmote = { type: 'raise', m, t: 0 };
+        sub = (sub ? sub + ' • ' : '') + (m === 50 ? 'FIFTY! RAISE THE BAT!' : `${m} UP! 👏`);
+        burst(W / 2, H * 0.42, '#ffe066', 40);
+      }
+    }
+  }
   thisOver.push(result); lastResult = result;
-  say(text, color, sub);
-  if (result === 6 || result === 4) { const p = P(hb.x, hb.y, hb.z); if (p) burst(p.x, p.y, color); }
-  after(keepCam ? 1500 : 1300, () => {
+  say(label, color, sub);
+  if (result === 6 || result === 4) { const p = P(hb.x, hb.y, hb.z); if (p) burst(p.x, p.y, color, 34); }
+  const delay = hawkEye ? 1750 : keepCam ? 1650 : 1450;
+  after(delay, () => {
     if (wickets >= WICKETS || balls >= OVERS * 6) {
       state = 'over';
       if (score > best) { best = score; localStorage.setItem('stickBest', best); }
@@ -393,11 +697,11 @@ function endBall(result, text, color, sub, keepCam) {
   });
 }
 
-function burst(x, y, color) {
-  for (let i = 0; i < 30; i++) particles.push({ x, y, vx: (Math.random() - .5) * .6, vy: (Math.random() - .8) * .6, life: 700, color });
+function burst(x, y, color, count = 30, g = 0.0008) {
+  for (let i = 0; i < count; i++) particles.push({ x, y, vx: (Math.random() - .5) * .65, vy: (Math.random() - .85) * .65, life: 750, color, g });
 }
 
-// ===================== drawing =====================
+// ===================== drawing helpers =====================
 function seg(a, b) { if (!a || !b) return; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
 function S(v) { return P(v[0], v[1], v[2]); }
 function poly(pts, color) {
@@ -414,7 +718,8 @@ function ropePath() {
   }
 }
 
-// ----- stadium: advertising boards, three tiers of seating with a muted crowd, roof, floodlights -----
+// ----- stadium: punny ad boards, three tiers of animated crowd, roof, floodlights -----
+const ADS = ['BAIL OUT INS.', 'STICKY WICKET ALE', 'DUCKS UNLIMITED', 'NO BALLS GYM', 'WILLOW & CO', 'TEA BREAK CAFE'];
 const STADIUM = (() => {
   const q = [], N = 96, R = ROPE_R, TAU = Math.PI * 2;
   const pt = (a, r, y) => [Math.sin(a) * r, y, FIELD_C - Math.cos(a) * r];
@@ -423,7 +728,16 @@ const STADIUM = (() => {
   const tiers = [[R + 5, R + 14, 0.8, 4.6, '#646d77'], [R + 14, R + 23, 4.6, 8.4, '#5a636d'], [R + 23, R + 31, 8.4, 12.2, '#646d77']];
   for (let i = 0; i < N; i++) {
     const a0 = i / N * TAU, a1 = (i + 1) / N * TAU, am = (a0 + a1) / 2;
-    q.push({ r: R + 3, a: am, c: ['#2f5d9e', '#2f5d9e', '#a8423a', '#a8423a', '#e0e0e0', '#2f7d4a'][Math.floor(i / 3) % 6], p: [pt(a0, R + 3, 0), pt(a1, R + 3, 0), pt(a1, R + 3, 0.9), pt(a0, R + 3, 0.9)] });
+    const adIdx = Math.floor(i / 4) % ADS.length;
+    const adCols = ['#204c8a', '#9c3730', '#2a6f44', '#262f3b', '#875b1c', '#5b3a78'];
+    // Merge 4-segment ad label onto the middle of every 4-segment group
+    const label = (i % 4 === 1) ? ADS[adIdx] : null;
+    const aL0 = (i - 1) / N * TAU, aL1 = (i + 3) / N * TAU;
+    q.push({
+      r: R + 3, a: am, c: adCols[adIdx], label,
+      lp: label ? [pt(aL0, R + 3, 1.55), pt(aL1, R + 3, 1.55), pt(aL0, R + 3, 0.15), pt(aL1, R + 3, 0.15)] : null,
+      p: [pt(a0, R + 3, 0), pt(a1, R + 3, 0), pt(a1, R + 3, 1.7), pt(a0, R + 3, 1.7)]
+    });
     q.push({ r: R + 4, a: am, c: '#7d858c', p: [pt(a0, R + 3, 0), pt(a1, R + 3, 0), pt(a1, R + 5, 0.8), pt(a0, R + 5, 0.8)] });
     for (const [r0, r1, y0, y1, c] of tiers) {
       const crowd = []; for (let k = 0; k < 7; k++) crowd.push([rnd(), rnd(), crowdCols[Math.floor(rnd() * crowdCols.length)]]);
@@ -435,48 +749,111 @@ const STADIUM = (() => {
   for (let k = 0; k < 4; k++) { const a = Math.PI / 4 + k * Math.PI / 2; q.push({ r: R + 44, a, light: true, base: pt(a, R + 44, 0), top: pt(a, R + 44, 34) }); }
   return q;
 })();
+
+function isDusk() { return state === 'play' && ball && ball.over === 2; }
+
 function drawStadium() {
+  const dusk = isDusk();
+  const now = performance.now();
+  const cheering = crowdCheer > 0;
   const items = STADIUM.filter(it => !(it.outer && cam === KEEPER_CAM)).map(it => {
     const x = Math.sin(it.a) * it.r, z = FIELD_C - Math.cos(it.a) * it.r;
     return { it, d: Math.hypot(x - cam.x, z - cam.z) };
   }).sort((a, b) => b.d - a.d);
+  const adLabels = [];
+
   for (const { it } of items) {
     if (it.light) {
       const b = S(it.base), t = S(it.top); if (!b || !t) continue;
-      ctx.strokeStyle = '#8a9096'; ctx.lineWidth = Math.max(1.5, t.s * 0.8); seg(b, t);
+      ctx.strokeStyle = dusk ? '#5e6570' : '#8a9096'; ctx.lineWidth = Math.max(1.5, t.s * 0.8); seg(b, t);
       const w = Math.max(6, t.s * 6), h = Math.max(4, t.s * 3.5);
+      if (dusk) {
+        // Volumetric floodlight glow in Over 3!
+        const g = ctx.createRadialGradient(t.x, t.y - h / 2, 2, t.x, t.y - h / 2, Math.max(45, w * 5.5));
+        g.addColorStop(0, 'rgba(255,248,210,0.65)');
+        g.addColorStop(0.35, 'rgba(255,235,170,0.18)');
+        g.addColorStop(1, 'rgba(255,235,170,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.arc(t.x, t.y - h / 2, Math.max(45, w * 5.5), 0, Math.PI * 2); ctx.fill();
+      }
       ctx.fillStyle = '#5b6168'; ctx.fillRect(t.x - w / 2, t.y - h, w, h);
-      ctx.fillStyle = 'rgba(255,250,215,0.9)'; ctx.fillRect(t.x - w / 2 + 1.5, t.y - h + 1.5, w - 3, h - 3);
+      ctx.fillStyle = dusk ? '#fffbe0' : 'rgba(255,250,215,0.9)'; ctx.fillRect(t.x - w / 2 + 1.5, t.y - h + 1.5, w - 3, h - 3);
       continue;
     }
     const q = it.p.map(S); if (q.some(p => !p)) continue;
     ctx.fillStyle = it.c; ctx.beginPath(); q.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = it.c; ctx.lineWidth = 1; ctx.stroke(); // hide seams between segments
+    ctx.strokeStyle = it.c; ctx.lineWidth = 1; ctx.stroke();
+    if (it.label && it.lp) adLabels.push(it);
     if (it.crowd) {
       const sz = Math.max(1.2, Math.min(4, q[0].s * 0.9));
       for (const [u, v, c] of it.crowd) {
         const ax = q[0].x + (q[1].x - q[0].x) * u, ay = q[0].y + (q[1].y - q[0].y) * u;
         const bx = q[3].x + (q[2].x - q[3].x) * u, by = q[3].y + (q[2].y - q[3].y) * u;
-        ctx.fillStyle = c; ctx.fillRect(ax + (bx - ax) * v - sz / 2, ay + (by - ay) * v - sz, sz, sz * 1.4);
+        const hop = cheering ? Math.abs(Math.sin(now / 85 + u * 18 + v * 11)) * sz * 1.9 : 0;
+        ctx.fillStyle = c; ctx.fillRect(ax + (bx - ax) * v - sz / 2, ay + (by - ay) * v - sz - hop, sz, sz * 1.4);
       }
     }
   }
+  // Paint punny sponsor text onto visible boundary ad boards
+  for (const it of adLabels) {
+    const lq = it.lp.map(S);
+    if (lq.some(p => !p)) continue;
+    const dx = lq[1].x - lq[0].x, dy = lq[1].y - lq[0].y;
+    const span = Math.hypot(dx, dy);
+    if (span < 42 || dx < 18) continue; // only draw when facing camera and readable
+    const mx = (lq[0].x + lq[1].x + lq[2].x + lq[3].x) / 4;
+    const my = (lq[0].y + lq[1].y + lq[2].y + lq[3].y) / 4;
+    const bh = Math.hypot(lq[2].x - lq[0].x, lq[2].y - lq[0].y);
+    if (bh < 4.5) continue;
+    const fs = Math.max(7.5, Math.min(13, bh * 0.82));
+    ctx.save();
+    ctx.translate(mx, my);
+    ctx.rotate(Math.atan2(dy, dx));
+    ctx.font = `bold ${fs.toFixed(1)}px Arial`;
+    ctx.fillStyle = 'rgba(255,255,255,0.88)';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(it.label, 0, 0, span * 0.88);
+    ctx.restore();
+  }
+  ctx.textBaseline = 'alphabetic';
 }
+
+function drawClouds(dusk) {
+  for (const c of CLOUDS) {
+    const cx = c.x * W, cy = c.y * cam.CY;
+    const r = 18 * c.s;
+    ctx.fillStyle = dusk ? 'rgba(255,190,155,0.28)' : 'rgba(255,255,255,0.58)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.arc(cx + r * 0.9, cy - r * 0.25, r * 0.85, 0, Math.PI * 2);
+    ctx.arc(cx + r * 1.75, cy + r * 0.05, r * 0.7, 0, Math.PI * 2);
+    ctx.arc(cx - r * 0.8, cy + r * 0.1, r * 0.65, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
 function drawGround() {
+  const dusk = isDusk();
   if (cam === KEEPER_CAM) {
-    const g = ctx.createLinearGradient(0, 0, 0, cam.CY); g.addColorStop(0, '#3d8fd6'); g.addColorStop(1, '#cfe9ff');
+    const g = ctx.createLinearGradient(0, 0, 0, cam.CY);
+    if (dusk) {
+      g.addColorStop(0, '#182246'); g.addColorStop(0.55, '#4b3b69'); g.addColorStop(1, '#e88b5a');
+    } else {
+      g.addColorStop(0, '#3d8fd6'); g.addColorStop(1, '#cfe9ff');
+    }
     ctx.fillStyle = g; ctx.fillRect(0, 0, W, cam.CY + 2);
-    ctx.fillStyle = '#3c8d2f'; ctx.fillRect(0, cam.CY, W, H - cam.CY);
-    for (let z = -80; z < 4; z += 6) poly([[-200, 0, z], [200, 0, z], [200, 0, z + 3], [-200, 0, z + 3]], '#45993a');
+    drawClouds(dusk);
+    ctx.fillStyle = dusk ? '#2d6d28' : '#3c8d2f'; ctx.fillRect(0, cam.CY, W, H - cam.CY);
+    for (let z = -80; z < 4; z += 6) poly([[-200, 0, z], [200, 0, z], [200, 0, z + 3], [-200, 0, z + 3]], dusk ? '#34792d' : '#45993a');
   } else {
-    ctx.fillStyle = '#3c8d2f'; ctx.fillRect(0, 0, W, H);
-    for (let z = -80; z < 60; z += 6) poly([[-80, 0, z], [80, 0, z], [80, 0, z + 3], [-80, 0, z + 3]], '#45993a');
+    ctx.fillStyle = dusk ? '#2d6d28' : '#3c8d2f'; ctx.fillRect(0, 0, W, H);
+    for (let z = -80; z < 60; z += 6) poly([[-80, 0, z], [80, 0, z], [80, 0, z + 3], [-80, 0, z + 3]], dusk ? '#34792d' : '#45993a');
   }
   ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1.5; // 30-yard circle
   ctx.beginPath(); let pen = false; for (let a = 0; a <= 6.3; a += 0.1) { const p = P(Math.sin(a) * 27, 0, FIELD_C - Math.cos(a) * 27); if (!p) { pen = false; continue; } pen ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); pen = true; } ctx.stroke();
   drawStadium();
   ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ropePath(); ctx.stroke();
-  poly([[-1.5, 0, 1.2], [1.5, 0, 1.2], [1.5, 0, -21.2], [-1.5, 0, -21.2]], '#cdb57d');
+  poly([[-1.5, 0, 1.2], [1.5, 0, 1.2], [1.5, 0, -21.2], [-1.5, 0, -21.2]], dusk ? '#d4bc84' : '#cdb57d');
   ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
   for (const z of [-1.22, -18.78]) seg(P(-1.6, 0, z), P(1.6, 0, z));
   ctx.lineWidth = 1.5;
@@ -516,8 +893,69 @@ function standing(x, z, color, runT, crouch) {
            lh: [x - 0.32, 1.0 - c + sw * 0.4, z - 0.1], rh: [x + 0.32, 1.0 - c - sw * 0.4, z - 0.1] }, color);
 }
 
+// ----- Dramatic Stick-Figure Umpire -----
+function drawUmpire() {
+  const x = 0.42, z = -21.2;
+  const pose = umpire.pose, t = umpire.t;
+  const shakeHead = pose === 'notout' ? Math.sin(t / 65) * 0.09 : 0;
+  let lh = [x - 0.25, 0.95, z], rh = [x + 0.25, 0.95, z];
+  if (pose === 'out') {
+    const lift = Math.min(1, t / 240);
+    rh = [x + 0.14, 1.38 + lift * 0.72, z]; // dreaded finger!
+  } else if (pose === 'six') {
+    const lift = Math.min(1, t / 200);
+    lh = [x - 0.22, 1.38 + lift * 0.7, z];
+    rh = [x + 0.22, 1.38 + lift * 0.7, z];
+  } else if (pose === 'four') {
+    const wv = Math.sin(t / 110) * 0.35;
+    rh = [x + 0.18 + wv, 1.25, z];
+  } else if (pose === 'thinking') {
+    rh = [x + 0.08, 1.50, z]; // hand on chin
+    lh = [x - 0.24, 1.02, z];
+  }
+  const j = { head: [x + shakeHead, 1.64, z], sh: [x, 1.40, z], hip: [x, 0.90, z],
+              lf: [x - 0.15, 0, z], rf: [x + 0.15, 0, z], lh, rh };
+  const h = S(j.head); if (!h) return;
+  // Dark trousers
+  ctx.strokeStyle = '#222a38'; ctx.lineCap = 'round'; ctx.lineWidth = Math.max(1.8, h.s * 0.065);
+  seg(S(j.lf), S(j.hip)); seg(S(j.rf), S(j.hip));
+  // White umpire coat
+  ctx.strokeStyle = '#f5f5f5'; ctx.lineWidth = Math.max(2.5, h.s * 0.16);
+  seg(S([x, 0.84, z]), S([x, 1.36, z]));
+  ctx.lineWidth = Math.max(1.5, h.s * 0.055);
+  seg(S(j.sh), S(j.lh)); seg(S(j.sh), S(j.rh));
+  ctx.strokeStyle = '#fff';
+  ctx.beginPath(); ctx.arc(h.x, h.y, Math.max(2, 0.11 * h.s), 0, Math.PI * 2); ctx.stroke();
+  // Wide-brimmed white sun hat
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(2, h.s * 0.06);
+  seg({ x: h.x - Math.max(4, h.s * 0.22), y: h.y - Math.max(1.5, h.s * 0.09) }, { x: h.x + Math.max(4, h.s * 0.22), y: h.y - Math.max(1.5, h.s * 0.09) });
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(h.x - Math.max(2.5, h.s * 0.11), h.y - Math.max(3, h.s * 0.18), Math.max(5, h.s * 0.22), Math.max(2, h.s * 0.09));
+}
+
 function drawBowler() {
   const x = -0.6, z = bowler.z;
+  if (bowlerEmote && bowlerEmote.type === 'airplane') {
+    const t = bowlerEmote.t;
+    const ax = x + Math.sin(t / 280) * 1.2, az = Math.min(-15, z + t * 0.0025);
+    const tilt = Math.sin(t / 140) * 0.28, sw = Math.sin(t / 70) * 0.35;
+    figure({ head: [ax, 1.62, az], sh: [ax, 1.4, az], hip: [ax, 0.9, az],
+             lf: [ax - 0.18, 0, az + sw], rf: [ax + 0.18, 0, az - sw],
+             lh: [ax - 0.72, 1.4 + tilt, az], rh: [ax + 0.72, 1.4 - tilt, az] }, '#ffd');
+    return;
+  }
+  if (bowlerEmote && bowlerEmote.type === 'appeal') {
+    figure({ head: [x, 1.66, z], sh: [x, 1.42, z], hip: [x, 0.92, z],
+             lf: [x - 0.2, 0.08, z], rf: [x + 0.2, 0, z],
+             lh: [x - 0.36, 1.98, z], rh: [x + 0.36, 1.98, z] }, '#ffd');
+    return;
+  }
+  if (bowlerEmote && bowlerEmote.type === 'grumpy' && !bowler.released && phase === 'runup' && bowler.z < -26) {
+    figure({ head: [x, 1.60, z], sh: [x, 1.4, z], hip: [x, 0.9, z],
+             lf: [x - 0.2, 0, z], rf: [x + 0.2, 0, z],
+             lh: [x - 0.26, 0.98, z], rh: [x + 0.26, 0.98, z] }, '#ffd');
+    return;
+  }
   if (!bowler.released) return standing(x, z, '#ffd', phase === 'runup' && (!banner || banner.t < 900) ? bowler.t + 1 : 0);
   const a = Math.min(bowler.t / 180, 1) * Math.PI * 1.2 + Math.PI;
   figure({ head: [x, 1.62, z], sh: [x, 1.4, z], hip: [x, 0.9, z], lf: [x - 0.25, 0, z], rf: [x + 0.25, 0, z],
@@ -525,7 +963,7 @@ function drawBowler() {
 }
 
 // right-handed batsman: side-on, left shoulder to the bowler, looking down the pitch
-const SWINGS = { // [end bat angle, end hands, front-foot move]
+const SWINGS = {
   drive:   [-2.5, [BX - 0.1, 1.45, BZ - 0.25], [0.08, -0.35]],
   cut:     [1.3, [BX + 0.42, 1.15, BZ], [0.25, 0]],
   latecut: [0.5, [BX + 0.32, 0.85, BZ + 0.2], [0.2, 0]],
@@ -543,18 +981,20 @@ function drawBatsman() {
     let k = Math.min(1, swing.t / (swing.type === 'block' ? 110 : 280)); k = 1 - (1 - k) * (1 - k);
     ang = up + (a1 - up) * k; hands = lift.map((v, i) => v + (h1[i] - v) * k); ff = [f1[0] * k, f1[1] * k];
   }
-  const j = { head: [BX + 0.07, 1.58, BZ - 0.05], sh: [BX + 0.03, 1.38, BZ], hip: [BX, 0.88, BZ],
+  if (batEmote && batEmote.type === 'raise') {
+    ang = Math.PI; hands = [BX + 0.12, 1.68, BZ];
+  }
+  const headDrop = (duck && phase === 'dead') ? -0.14 : 0; // sad head-down on duck!
+  const j = { head: [BX + 0.07, 1.58 + headDrop, BZ - 0.05], sh: [BX + 0.03, 1.38, BZ], hip: [BX, 0.88, BZ],
               rf: [BX - 0.1, 0, BZ + 0.25], lf: [BX + 0.08 + ff[0], 0, BZ - 0.35 + ff[1]], lh: hands, rh: [hands[0] - 0.03, hands[1] + 0.06, hands[2]] };
   const pd = S([BX, 0, BZ]); if (!pd) return;
-  ctx.strokeStyle = '#f4f4f4'; ctx.lineCap = 'round'; ctx.lineWidth = pd.s * 0.2; seg(S(j.hip), S([BX + 0.02, 1.3, BZ])); // shirt
-  ctx.lineWidth = pd.s * 0.07; seg(S(j.sh), S(j.lh)); seg(S(j.sh), S(j.rh)); // arms
+  ctx.strokeStyle = '#f4f4f4'; ctx.lineCap = 'round'; ctx.lineWidth = pd.s * 0.2; seg(S(j.hip), S([BX + 0.02, 1.3, BZ]));
+  ctx.lineWidth = pd.s * 0.07; seg(S(j.sh), S(j.lh)); seg(S(j.sh), S(j.rh));
   figure(j, '#fff', '#1c3d8f');
   ctx.fillStyle = '#fff'; const gl = S(hands); if (gl) { ctx.beginPath(); ctx.arc(gl.x, gl.y, pd.s * 0.06, 0, 7); ctx.fill(); }
-  // pads
   ctx.strokeStyle = '#eee'; ctx.lineWidth = pd.s * 0.13;
   seg(S([j.rf[0], 0.05, j.rf[2]]), S([BX - 0.01, 0.5, (j.rf[2] + BZ) / 2]));
   seg(S([j.lf[0], 0.05, j.lf[2]]), S([BX + ff[0] * 0.5, 0.5, (j.lf[2] + BZ) / 2]));
-  // bat
   const L = 0.86, tip = [hands[0] + Math.sin(ang) * L, hands[1] - Math.cos(ang) * L, hands[2]];
   const mid = hands.map((v, i) => v + (tip[i] - v) * 0.3);
   ctx.strokeStyle = '#333'; ctx.lineWidth = pd.s * 0.04; seg(S(hands), S(mid));
@@ -562,14 +1002,29 @@ function drawBatsman() {
 }
 
 function drawRunners() {
-  // striker runs from his crease to the other end and back; non-striker the opposite way, on the other side of the pitch
-  const s = runners.s, k = Math.floor(s), f = s - k, ease = f;
+  const s = runners.s, k = Math.floor(s), f = s - k;
   const zA = -1.2, zB = -18.8;
-  const posS = (k % 2 === 0 ? zA + (zB - zA) * ease : zB + (zA - zB) * ease);
-  const posN = (k % 2 === 0 ? zB + (zA - zB) * ease : zA + (zB - zA) * ease);
+  const posS = (k % 2 === 0 ? zA + (zB - zA) * f : zB + (zA - zB) * f);
+  const posN = (k % 2 === 0 ? zB + (zA - zB) * f : zA + (zB - zA) * f);
   const moving = runners.target === null ? s > 0 && s < 3 : Math.abs(s - runners.target) > 0.001;
   if (cam === sky && (phase === 'hit' || (phase === 'dead' && hb))) standing(-1.0, posS, '#fff', moving ? phaseT : 0);
   standing(1.0, phase === 'hit' || (phase === 'dead' && hb) ? posN : -19.5, '#ddf', moving ? phaseT + 300 : 0);
+}
+
+function drawBallTrail() {
+  if (ballTrail.length < 2) return;
+  for (let i = 1; i < ballTrail.length; i++) {
+    const a = P(ballTrail[i - 1].x, ballTrail[i - 1].y, ballTrail[i - 1].z);
+    const b = P(ballTrail[i].x, ballTrail[i].y, ballTrail[i].z);
+    if (!a || !b) continue;
+    const alpha = Math.max(0, ballTrail[i].life / ballTrail[i].max);
+    ctx.strokeStyle = ballTrail[i].color;
+    ctx.globalAlpha = alpha * 0.55;
+    ctx.lineWidth = Math.max(1.2, b.s * 0.055 * alpha);
+    ctx.lineCap = 'round';
+    seg(a, b);
+  }
+  ctx.globalAlpha = 1;
 }
 
 function drawBall(x, y, z) {
@@ -580,6 +1035,117 @@ function drawBall(x, y, z) {
   ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(p.x, p.y, r, -0.6, 0.6); ctx.stroke();
 }
 
+function drawHawkEye() {
+  if (!hawkEye || cam !== KEEPER_CAM) return;
+  const k = Math.min(1, hawkEye.t / (hawkEye.dur * 0.85));
+  // Draw stump target zone box
+  const sBL = P(-STUMP_HALF, 0, 0), sBR = P(STUMP_HALF, 0, 0), sTR = P(STUMP_HALF, STUMP_H, 0), sTL = P(-STUMP_HALF, STUMP_H, 0);
+  if (sBL && sBR && sTR && sTL) {
+    ctx.fillStyle = hawkEye.isOut ? 'rgba(255,60,60,0.22)' : 'rgba(90,230,130,0.18)';
+    ctx.strokeStyle = hawkEye.isOut ? '#ff5555' : '#66ee88';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(sBL.x, sBL.y); ctx.lineTo(sBR.x, sBR.y); ctx.lineTo(sTR.x, sTR.y); ctx.lineTo(sTL.x, sTL.y); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+  }
+  // Animated trajectory ribbon & dots
+  const count = Math.max(2, Math.floor(hawkEye.pts.length * k));
+  ctx.save();
+  ctx.setLineDash([6, 5]);
+  ctx.strokeStyle = hawkEye.isOut ? '#ff4444' : '#33e6ff';
+  ctx.lineWidth = 3.5;
+  ctx.beginPath();
+  for (let i = 0; i < count; i++) {
+    const pt = hawkEye.pts[i], p = P(pt.x, pt.y, pt.z);
+    if (!p) continue;
+    i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y);
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // Highlight pitch, impact, and projected stump spots
+  const marks = [
+    [hawkEye.pitch, '#44ddff', 0.1],
+    [hawkEye.impact, '#ffe066', 0.5],
+    [hawkEye.stumps, hawkEye.isOut ? '#ff4444' : '#66ff88', 0.9]
+  ];
+  for (const [m, col, thr] of marks) {
+    if (k < thr) continue;
+    const p = P(m.x, m.y, m.z); if (!p) continue;
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(4, p.s * 0.055), 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ----- Funny Entities: Pigeon, Streaker, Duck, Spectator Catch -----
+function drawPigeon() {
+  if (!pigeon) return;
+  const p = P(pigeon.x, pigeon.y + 0.12, pigeon.z), sh = P(pigeon.x, 0, pigeon.z);
+  if (!p) return;
+  const r = Math.max(2.5, p.s * 0.11);
+  if (sh) { ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.ellipse(sh.x, sh.y, r, r * 0.4, 0, 0, Math.PI * 2); ctx.fill(); }
+  const peck = !pigeon.scared && Math.sin(pigeon.t / 180) > 0.6 ? r * 0.4 : 0;
+  const dir = pigeon.vx >= 0 ? 1 : -1;
+  ctx.fillStyle = '#c8d0d8'; ctx.beginPath(); ctx.ellipse(p.x, p.y, r * 1.15, r * 0.75, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#8b96a3'; ctx.beginPath(); ctx.arc(p.x + dir * r * 0.9, p.y - r * 0.55 + peck, r * 0.55, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#f59e0b'; ctx.beginPath(); ctx.moveTo(p.x + dir * r * 1.4, p.y - r * 0.55 + peck); ctx.lineTo(p.x + dir * r * 1.9, p.y - r * 0.4 + peck); ctx.lineTo(p.x + dir * r * 1.4, p.y - r * 0.3 + peck); ctx.fill();
+  if (pigeon.scared) {
+    const fl = Math.sin(pigeon.t / 35) * r * 1.6;
+    ctx.strokeStyle = '#eef'; ctx.lineWidth = Math.max(1.5, r * 0.35);
+    seg({ x: p.x, y: p.y }, { x: p.x - r * 1.3, y: p.y - fl });
+    seg({ x: p.x, y: p.y }, { x: p.x + r * 1.3, y: p.y - fl });
+  }
+}
+
+function drawStreaker() {
+  if (!streaker) return;
+  const { x, z, dir, t } = streaker;
+  // Pink stick figure streaker with funny censor bar!
+  const sw = Math.sin(t / 55) * 0.4;
+  const j = { head: [x, 1.6, z], sh: [x, 1.38, z], hip: [x, 0.9, z],
+              lf: [x - sw, 0, z + 0.1], rf: [x + sw, 0, z - 0.1],
+              lh: [x - 0.35, 1.78 + sw * 0.3, z], rh: [x + 0.35, 1.78 - sw * 0.3, z] };
+  figure(j, '#ffbfa8');
+  const hip = S(j.hip);
+  if (hip) {
+    const bw = Math.max(16, hip.s * 0.55), bh = Math.max(7, hip.s * 0.22);
+    ctx.fillStyle = '#111'; ctx.fillRect(hip.x - bw / 2, hip.y - bh * 0.7, bw, bh);
+    ctx.fillStyle = '#fff'; ctx.font = `bold ${Math.max(5, bh * 0.65).toFixed(0)}px Arial`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('CENSORED', hip.x, hip.y - bh * 0.2, bw - 2);
+    ctx.textBaseline = 'alphabetic';
+  }
+  // Two chasing security guards
+  standing(x - dir * 4.5, z + 0.5, '#1e3a8a', t + 100);
+  standing(x - dir * 7.2, z - 0.6, '#1e3a8a', t + 300);
+}
+
+function drawDuck() {
+  if (!duck || cam !== KEEPER_CAM) return;
+  const p = P(duck.x, 0.16, duck.z); if (!p) return;
+  const r = Math.max(5, p.s * 0.14);
+  const waddle = Math.sin(duck.t / 90) * 2.5;
+  ctx.fillStyle = '#ffd60a';
+  ctx.beginPath(); ctx.ellipse(p.x, p.y + waddle * 0.3, r * 1.2, r * 0.8, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(p.x + r * 0.9, p.y - r * 0.7 + waddle * 0.3, r * 0.62, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#f97316'; // bill
+  ctx.beginPath(); ctx.ellipse(p.x + r * 1.55, p.y - r * 0.65 + waddle * 0.3, r * 0.45, r * 0.22, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(p.x + r * 1.05, p.y - r * 0.82 + waddle * 0.3, Math.max(1.5, r * 0.16), 0, Math.PI * 2); ctx.fill();
+}
+
+function drawSpectatorFx() {
+  if (!spectatorFx || cam !== sky) return;
+  const { x, y, z, caught, t } = spectatorFx;
+  const jump = Math.abs(Math.sin(t / 130)) * 0.8;
+  const j = { head: [x, y + 1.62 + jump, z], sh: [x, y + 1.4 + jump, z], hip: [x, y + 0.9 + jump, z],
+              lf: [x - 0.2, y + jump, z], rf: [x + 0.2, y + jump, z],
+              lh: [x - 0.35, y + 1.9 + jump, z], rh: [x + 0.35, y + 1.9 + jump, z] };
+  figure(j, caught ? '#ffe066' : '#ffb3b3');
+  if (caught) {
+    const rh = S(j.rh);
+    if (rh) { ctx.fillStyle = '#d22'; ctx.beginPath(); ctx.arc(rh.x, rh.y, Math.max(3, rh.s * 0.08), 0, Math.PI * 2); ctx.fill(); }
+  }
+}
+
 function batsmanScreen() { return P(BX, 0.95, BZ, KEEPER_CAM); }
 
 function drawScene() {
@@ -587,7 +1153,7 @@ function drawScene() {
   // faint length zones: full / good / short
   for (const [z0, z1, c] of [[-3.2, -1.3, 'rgba(140,235,140,0.16)'], [-7, -3.2, 'rgba(255,235,110,0.16)'], [-12, -7, 'rgba(255,120,100,0.15)']])
     poly([[-1.5, 0.002, z1], [1.5, 0.002, z1], [1.5, 0.002, z0], [-1.5, 0.002, z0]], c);
-  // where the ball will pitch: shown in the first over, or always with hints on
+  // pitch-spot ring: shown in Over 1, or always with hints on
   if (ball && ball.active && !ball.bounced && cam === KEEPER_CAM && (hints || balls < 6)) {
     const m = P(ball.bounceX, 0, ball.bounceZ), a = P(ball.bounceX, 0, ball.bounceZ - 0.25), b = P(ball.bounceX, 0, ball.bounceZ + 0.25);
     if (m && a && b) {
@@ -595,54 +1161,173 @@ function drawScene() {
       ctx.beginPath(); ctx.ellipse(m.x, m.y, m.s * 0.25, Math.max(1.5, (b.y - a.y) / 2), 0, 0, Math.PI * 2); ctx.stroke();
     }
   }
-  if (ball.bounced && cam === KEEPER_CAM) {
+  if (ball && ball.bounced && cam === KEEPER_CAM) {
     const m = P(ball.bounceX, 0, ball.bounceZ);
     if (m) { ctx.fillStyle = 'rgba(110,70,30,0.6)'; ctx.beginPath(); ctx.ellipse(m.x, m.y, m.s * 0.09, m.s * 0.035, 0, 0, Math.PI * 2); ctx.fill(); }
   }
-  // collect drawables and sort far-to-near (more negative z = further away in both views)
+
   const items = [];
   const overhead = cam !== KEEPER_CAM;
   fielders.forEach((f, i) => {
-    if (!overhead && f.z > 0.5 && i !== 0) return; // close catchers behind the bat are out of shot
-    if (!overhead && i === 0) return;              // keeper drawn last (he's right under the camera)
+    if (!overhead && f.z > 0.5 && i !== 0) return;
+    if (!overhead && i === 0) return;
     items.push({ z: f.z, d: () => standing(f.x, f.z, i === 0 ? '#ffe9a8' : '#fff', f.target ? f.run + 1 : 0, i === 0) });
   });
+  items.push({ z: -21.2, d: drawUmpire });
   items.push({ z: bowler.z, d: drawBowler });
   items.push({ z: -20, d: () => drawStumps(-20) });
   items.push({ z: 0, d: () => drawStumps(0, stumpsHit) });
   if (cam === KEEPER_CAM) items.push({ z: BZ, d: drawBatsman });
   items.push({ z: -10, d: drawRunners });
-  const bz = ball.active ? ball.z : hb ? hb.z : null;
-  if (bz !== null) items.push({ z: bz + (ball.active && bz < BZ ? -0.01 : 0.01), d: () => ball.active ? drawBall(ball.x, ball.y, ball.z) : drawBall(hb.x, hb.y, hb.z) });
+  if (pigeon) items.push({ z: pigeon.z, d: drawPigeon });
+  if (streaker) items.push({ z: streaker.z, d: drawStreaker });
+  if (duck) items.push({ z: duck.z, d: drawDuck });
+  if (spectatorFx && overhead) items.push({ z: spectatorFx.z, d: drawSpectatorFx });
+  const bz = ball && ball.active ? ball.z : hb ? hb.z : null;
+  if (bz !== null) {
+    items.push({
+      z: bz + (ball.active && bz < BZ ? -0.01 : 0.01),
+      d: () => { drawBallTrail(); ball.active ? drawBall(ball.x, ball.y, ball.z) : drawBall(hb.x, hb.y, hb.z); }
+    });
+  }
   items.sort((a, b) => a.z - b.z).forEach(it => it.d());
+  if (hawkEye) drawHawkEye();
   if (!overhead) drawKeeper();
 }
 
-function drawKeeper() { // crouched just in front of the camera
+function drawKeeper() {
   const z = fielders[0].z, x = 0.15;
-  const k = { head: [x, 0.92, z], sh: [x, 0.75, z], hip: [x, 0.5, z + 0.2], lf: [x - 0.3, 0, z], rf: [x + 0.3, 0, z],
-              lh: [x - 0.18, 0.5, z - 0.35], rh: [x + 0.12, 0.5, z - 0.35] };
+  const appeal = phase === 'appeal';
+  const k = appeal
+    ? { head: [x, 1.38, z], sh: [x, 1.18, z], hip: [x, 0.72, z + 0.15], lf: [x - 0.25, 0, z], rf: [x + 0.25, 0, z],
+        lh: [x - 0.35, 1.72, z - 0.1], rh: [x + 0.35, 1.72, z - 0.1] }
+    : { head: [x, 0.92, z], sh: [x, 0.75, z], hip: [x, 0.5, z + 0.2], lf: [x - 0.3, 0, z], rf: [x + 0.3, 0, z],
+        lh: [x - 0.18, 0.5, z - 0.35], rh: [x + 0.12, 0.5, z - 0.35] };
   figure(k, 'rgba(255,233,168,0.9)', '#244');
   ctx.fillStyle = '#e8c34a';
   for (const hnd of [k.lh, k.rh]) { const p = S(hnd); if (p) { ctx.beginPath(); ctx.arc(p.x, p.y, p.s * 0.08, 0, Math.PI * 2); ctx.fill(); } }
 }
 
-function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+function roundRect(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
 function text(t, x, y, size, color = '#fff', align = 'center', stroke = true) {
-  ctx.font = `bold ${size}px Arial`; ctx.textAlign = align;
+  ctx.font = `bold ${size}px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif`;
+  ctx.textAlign = align;
   if (stroke) { ctx.lineWidth = Math.max(3, size / 7); ctx.strokeStyle = '#000'; ctx.strokeText(t, x, y); }
   ctx.fillStyle = color; ctx.fillText(t, x, y);
 }
 
+function drawBubbles() {
+  for (const b of bubbles) {
+    let sx, sy;
+    if (b.sx != null) { sx = b.sx; sy = b.sy; }
+    else {
+      const p = P(b.wx, b.wy, b.wz);
+      if (!p) continue;
+      sx = p.x; sy = p.y - 16;
+    }
+    const alpha = Math.min(1, b.t / 280);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = `bold ${isPortrait ? 13 : 14}px Arial`;
+    const tw = ctx.measureText(b.text).width;
+    const bw = tw + 20, bh = 28;
+    const bx = Math.max(safe.left + 8, Math.min(W - safe.right - bw - 8, sx - bw / 2));
+    const by = Math.max(safe.top + 88, Math.min(H - safe.bottom - bh - 12, sy - bh));
+    ctx.fillStyle = b.bg; roundRect(bx, by, bw, bh, 10); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineWidth = 2; ctx.stroke();
+    // tail
+    const tx = Math.max(bx + 12, Math.min(bx + bw - 12, sx));
+    ctx.fillStyle = b.bg; ctx.beginPath(); ctx.moveTo(tx - 5, by + bh - 1); ctx.lineTo(tx, by + bh + 7); ctx.lineTo(tx + 5, by + bh - 1); ctx.fill();
+    ctx.fillStyle = b.fg; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(b.text, bx + bw / 2, by + bh / 2);
+    ctx.restore();
+  }
+  ctx.textBaseline = 'alphabetic';
+}
+
+// ----- Portrait Thumb Shot Pad (keeps finger off the pitch & ball!) -----
+function drawShotPad() {
+  if (!isPortrait || cam !== KEEPER_CAM || state !== 'play' || paused || showHelp) return;
+  const pad = padGeom();
+  ctx.save();
+  // Outer ring
+  ctx.fillStyle = 'rgba(10,20,12,0.42)';
+  ctx.beginPath(); ctx.arc(pad.x, pad.y, pad.r, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 2; ctx.stroke();
+  // Sector guide spokes
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 1.5;
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4 + Math.PI / 8;
+    seg({ x: pad.x + Math.sin(a) * pad.blockR, y: pad.y - Math.cos(a) * pad.blockR },
+        { x: pad.x + Math.sin(a) * pad.r, y: pad.y - Math.cos(a) * pad.r });
+  }
+  // Center BLOCK button
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.beginPath(); ctx.arc(pad.x, pad.y, pad.blockR, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.setLineDash([4, 4]); ctx.stroke(); ctx.setLineDash([]);
+  ctx.font = 'bold 11px Arial'; ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('BLOCK', pad.x, pad.y);
+  // Directional labels
+  ctx.font = 'bold 10px Arial'; ctx.fillStyle = 'rgba(255,255,255,0.62)';
+  const lr = pad.r * 0.7;
+  ctx.fillText('DRIVE', pad.x, pad.y - lr);
+  ctx.fillText('PULL', pad.x - lr, pad.y);
+  ctx.fillText('CUT', pad.x + lr, pad.y);
+  ctx.fillText('RAMP', pad.x, pad.y + lr);
+  // Subtle swipe/tap hint underneath
+  ctx.font = '11px Arial'; ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.fillText('Tap direction or swipe to hit', pad.x, pad.y + pad.r + 16);
+  // Active aim arrow on pad
+  if (aimFx && aimFx.t > 0) {
+    ctx.globalAlpha = Math.min(1, aimFx.t / 200);
+    ctx.strokeStyle = '#ffe066'; ctx.lineWidth = 4;
+    if (aimFx.block) {
+      ctx.beginPath(); ctx.arc(pad.x, pad.y, pad.blockR, 0, Math.PI * 2); ctx.stroke();
+    } else {
+      const ex = pad.x + Math.sin(aimFx.ang) * (pad.r - 6), ey = pad.y - Math.cos(aimFx.ang) * (pad.r - 6);
+      seg({ x: pad.x, y: pad.y }, { x: ex, y: ey });
+      ctx.fillStyle = '#ffe066'; ctx.beginPath(); ctx.arc(ex, ey, 6, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.restore();
+  ctx.textBaseline = 'alphabetic';
+}
+
+function drawHawkEyePills() {
+  if (!hawkEye || cam !== KEEPER_CAM) return;
+  const k = Math.min(1, hawkEye.t / hawkEye.dur);
+  const w = isPortrait ? Math.min(260, W - 40) : 250;
+  const x = isPortrait ? (W - w) / 2 : W - safe.right - w - 14;
+  const y = isPortrait ? Math.max(safe.top + 96, padGeom().y - padGeom().r - 122) : H - safe.bottom - 122;
+  ctx.fillStyle = 'rgba(8,14,26,0.84)'; roundRect(x, y, w, 108, 10); ctx.fill();
+  ctx.strokeStyle = 'rgba(80,190,255,0.65)'; ctx.lineWidth = 1.5; ctx.stroke();
+  text('HAWK-EYE TRACKING', x + w / 2, y + 20, 12, '#66ddff', 'center', false);
+  hawkEye.pills.forEach(([lbl, val, bad], i) => {
+    const py = y + 30 + i * 24;
+    const show = k >= 0.25 + i * 0.28 || hawkEye.resolved;
+    ctx.fillStyle = 'rgba(255,255,255,0.1)'; roundRect(x + 10, py, w - 20, 20, 5); ctx.fill();
+    ctx.font = 'bold 11px Arial'; ctx.textAlign = 'left'; ctx.fillStyle = '#ccd';
+    ctx.fillText(lbl, x + 18, py + 14);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = !show ? '#889' : (bad ? '#ff6b6b' : '#74f78d');
+    ctx.fillText(show ? val : '...', x + w - 18, py + 14);
+  });
+}
+
 function drawHUD() {
   if (state === 'menu') return;
-  // aim help (keeper view only)
-  if (cam === KEEPER_CAM && state === 'play' && phase !== 'dead') {
+  drawShotPad();
+  // aim help on batsman (landscape only; portrait uses clean bottom Shot Pad!)
+  if (!isPortrait && cam === KEEPER_CAM && state === 'play' && phase !== 'dead' && phase !== 'appeal') {
     const b = batsmanScreen();
     ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 2; ctx.setLineDash([5, 5]);
     ctx.beginPath(); ctx.arc(b.x, b.y, BLOCK_R, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
   }
-  if (aimFx && aimFx.t > 0 && cam === KEEPER_CAM) {
+  if (!isPortrait && aimFx && aimFx.t > 0 && cam === KEEPER_CAM) {
     const b = batsmanScreen(); ctx.globalAlpha = Math.min(1, aimFx.t / 200);
     ctx.strokeStyle = '#ffe066'; ctx.lineWidth = 4;
     if (aimFx.block) { ctx.beginPath(); ctx.arc(b.x, b.y, BLOCK_R, 0, Math.PI * 2); ctx.stroke(); }
@@ -654,74 +1339,167 @@ function drawHUD() {
     }
     ctx.globalAlpha = 1;
   }
+  drawBubbles();
   particles.forEach(p => { ctx.fillStyle = p.color; ctx.fillRect(p.x, p.y, 4, 4); });
 
-  // scoreboard
-  ctx.fillStyle = 'rgba(0,0,0,0.65)'; roundRect(8, 8, 300, 78, 8); ctx.fill();
-  text(`${score}/${wickets}`, 20, 40, 28, '#fff', 'left', false);
-  ctx.font = '15px Arial'; ctx.fillStyle = '#fff'; ctx.textAlign = 'left';
-  ctx.fillText(`Overs ${Math.floor(balls / 6)}.${balls % 6}/${OVERS}   Best ${best}`, 118, 30);
+  // Scoreboard (safe-area aware, auto-sized for portrait & landscape)
+  const sbX = Math.round(safe.left + 8), sbY = Math.round(safe.top + 8);
+  const maxSbW = UI.help.x - sbX - 8;
+  const sbW = isPortrait ? Math.max(210, Math.min(275, maxSbW)) : 310;
+  const sbH = isPortrait ? 74 : 78;
+  ctx.fillStyle = 'rgba(0,0,0,0.68)'; roundRect(sbX, sbY, sbW, sbH, 10); ctx.fill();
+  text(`${score}/${wickets}`, sbX + 12, sbY + 32, isPortrait ? 24 : 28, '#fff', 'left', false);
+  ctx.font = `${isPortrait ? 13 : 15}px Arial`; ctx.fillStyle = '#fff'; ctx.textAlign = 'left';
+  const col2 = sbX + (isPortrait ? 82 : 108);
+  ctx.fillText(`Ov ${Math.floor(balls / 6)}.${balls % 6}/${OVERS} • Best ${best}`, col2, sbY + 23, sbW - (col2 - sbX) - 8);
   const bw = bowler && bowler.bw;
-  if (bw) { ctx.fillStyle = '#ffe066'; ctx.fillText(`${bw.name} (${bw.type.toLowerCase()})`, 118, 50); }
-  ctx.fillStyle = '#fff'; ctx.fillText('This over: ' + thisOver.map(b => b === 0 ? '•' : b).join(' '), 20, 74);
-  // pause button
-  drawHintBox(); drawHintButton();
-  ctx.fillStyle = 'rgba(0,0,0,0.55)'; roundRect(PAUSE.x, PAUSE.y, PAUSE.w, PAUSE.h, 8); ctx.fill();
-  ctx.fillStyle = '#fff'; ctx.fillRect(PAUSE.x + 17, PAUSE.y + 14, 6, 24); ctx.fillRect(PAUSE.x + 29, PAUSE.y + 14, 6, 24);
-  if (phase === 'hit' && runners.s >= 1) text(`Runs: ${Math.floor(runners.s)}`, W - 80, 90, 22);
+  if (bw) { ctx.fillStyle = '#ffe066'; ctx.fillText(`${bw.name} (${bw.type.toLowerCase()})`, col2, sbY + 42, sbW - (col2 - sbX) - 8); }
+  ctx.fillStyle = '#ddd'; ctx.fillText('Over: ' + thisOver.map(b => b === 0 ? '•' : b).join(' '), sbX + 12, sbY + sbH - 11, sbW - 22);
+
+  // Top-right HUD buttons: Help (?), Hints, Pause
+  drawHelpIconButton();
+  drawHintButton();
+  drawPauseButton();
+  drawHintBox();
+  drawHawkEyePills();
+
+  if (phase === 'hit' && runners.s >= 1) text(`Runs: ${Math.floor(runners.s)}`, W - safe.right - 74, sbY + sbH + 28, 22);
 
   if (banner) {
     ctx.globalAlpha = Math.min(1, banner.t / 300);
-    ctx.fillStyle = 'rgba(0,0,0,0.6)'; roundRect(W / 2 - 230, 150, 460, 90, 12); ctx.fill();
-    text(`OVER ${banner.over} of ${OVERS}`, W / 2, 185, 26, '#ffe066');
-    text(`${banner.bw.name}: ${banner.bw.type}`, W / 2, 222, 24);
+    const bwBox = Math.min(440, W - 36), by = isPortrait ? H * 0.28 : 145;
+    ctx.fillStyle = 'rgba(0,0,0,0.72)'; roundRect(W / 2 - bwBox / 2, by, bwBox, banner.dusk ? 102 : 86, 12); ctx.fill();
+    text(`OVER ${banner.over} of ${OVERS}`, W / 2, by + 32, isPortrait ? 22 : 26, '#ffe066');
+    text(`${banner.bw.name}: ${banner.bw.type}`, W / 2, by + 64, isPortrait ? 17 : 22);
+    if (banner.dusk) text('DEATH OVER • UNDER LIGHTS', W / 2, by + 88, 13, '#ffb37b', 'center', false);
     ctx.globalAlpha = 1;
   }
   if (msgTimer > 0 && msg) {
-    text(msg, W / 2, 130, 44, msgColor);
-    if (msg2) text(msg2, W / 2, 163, 22);
+    const my = isPortrait ? H * 0.34 : 132;
+    text(msg, W / 2, my, isPortrait ? 38 : 44, msgColor);
+    if (msg2) text(msg2, W / 2, my + 32, isPortrait ? 18 : 22);
   }
 }
 
-const BLOCK_R = 42, PAUSE = { x: W - 62, y: 10, w: 52, h: 52 }, HINT = { x: W - 124, y: 10, w: 52, h: 52 };
+function drawPauseButton() {
+  const b = UI.pause;
+  ctx.fillStyle = 'rgba(0,0,0,0.58)'; roundRect(b.x, b.y, b.w, b.h, 9); ctx.fill();
+  ctx.fillStyle = '#fff';
+  const pw = Math.round(b.w * 0.12), ph = Math.round(b.h * 0.44);
+  ctx.fillRect(b.x + b.w * 0.32, b.y + (b.h - ph) / 2, pw, ph);
+  ctx.fillRect(b.x + b.w * 0.56, b.y + (b.h - ph) / 2, pw, ph);
+}
+function drawHelpIconButton() {
+  const b = UI.help;
+  ctx.fillStyle = showHelp ? 'rgba(255,214,0,0.9)' : 'rgba(0,0,0,0.58)'; roundRect(b.x, b.y, b.w, b.h, 9); ctx.fill();
+  ctx.font = `bold ${Math.round(b.h * 0.48)}px Arial`;
+  ctx.fillStyle = showHelp ? '#000' : '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('?', b.x + b.w / 2, b.y + b.h / 2 + 1);
+  ctx.textBaseline = 'alphabetic';
+}
 function drawHintButton() {
-  ctx.fillStyle = hints ? 'rgba(255,214,0,0.9)' : 'rgba(0,0,0,0.55)'; roundRect(HINT.x, HINT.y, HINT.w, HINT.h, 8); ctx.fill();
-  const bx = HINT.x + HINT.w / 2; ctx.fillStyle = hints ? '#fff' : '#ffe066'; ctx.beginPath(); ctx.arc(bx, HINT.y + 19, 9, 0, 7); ctx.fill(); ctx.fillRect(bx - 5, HINT.y + 26, 10, 6); ctx.fillStyle = '#888'; ctx.fillRect(bx - 4, HINT.y + 32, 8, 3);
+  const b = UI.hint;
+  ctx.fillStyle = hints ? 'rgba(255,214,0,0.92)' : 'rgba(0,0,0,0.58)'; roundRect(b.x, b.y, b.w, b.h, 9); ctx.fill();
+  const bx = b.x + b.w / 2, sc = b.h / 52;
+  ctx.fillStyle = hints ? '#fff' : '#ffe066'; ctx.beginPath(); ctx.arc(bx, b.y + 19 * sc, 8 * sc, 0, 7); ctx.fill();
+  ctx.fillRect(bx - 4.5 * sc, b.y + 25 * sc, 9 * sc, 5 * sc);
+  ctx.fillStyle = '#888'; ctx.fillRect(bx - 3.5 * sc, b.y + 30 * sc, 7 * sc, 3 * sc);
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.font = 'bold 10px sans-serif'; ctx.fillStyle = hints ? '#000' : '#ddd'; ctx.fillText(hints ? 'HINTS ON' : 'HINTS', HINT.x + HINT.w / 2, HINT.y + 44); ctx.textBaseline = 'alphabetic';
+  ctx.font = `bold ${Math.max(8, Math.round(9.5 * sc))}px sans-serif`; ctx.fillStyle = hints ? '#000' : '#ddd';
+  ctx.fillText(hints ? 'HINTS ON' : 'HINTS', bx, b.y + b.h - 8 * sc);
+  ctx.textBaseline = 'alphabetic';
 }
 function drawHintBox() {
   if (!hints || !hint || state !== 'play') return;
-  ctx.font = 'bold 17px sans-serif'; const w = Math.max(...hint.lines.map(l => ctx.measureText(l[0]).width)) + 24;
-  ctx.fillStyle = 'rgba(0,0,0,0.65)'; roundRect(10, H - 70, w, 60, 8); ctx.fill();
-  ctx.textAlign = 'left'; hint.lines.forEach((l, i) => { ctx.fillStyle = l[1]; ctx.fillText(l[0], 22, H - 46 + i * 24); });
+  const fs = isPortrait ? 13 : 16;
+  ctx.font = `bold ${fs}px sans-serif`;
+  const maxW = W - safe.left - safe.right - 20;
+  const w = Math.min(maxW, Math.max(...hint.lines.map(l => ctx.measureText(l[0]).width)) + 24);
+  const bx = isPortrait ? (W - w) / 2 : safe.left + 10;
+  const padTop = isPortrait ? padGeom().y - padGeom().r - 68 : H - safe.bottom - 68;
+  const by = Math.max(safe.top + 92, padTop);
+  ctx.fillStyle = 'rgba(0,0,0,0.72)'; roundRect(bx, by, w, 54, 8); ctx.fill();
+  ctx.textAlign = 'left';
+  hint.lines.forEach((l, i) => { ctx.fillStyle = l[1]; ctx.fillText(l[0], bx + 12, by + 22 + i * 22, w - 24); });
+}
+
+function drawButton(r, label, bg, fg = '#fff', size = 20) {
+  ctx.fillStyle = bg; roundRect(r.x, r.y, r.w, r.h, 12); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.font = `bold ${size}px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif`;
+  ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(label, r.x + r.w / 2, r.y + r.h / 2 + 1);
+  ctx.textBaseline = 'alphabetic';
+}
+
+function drawHelpModal() {
+  const { cardW, cardH } = UI.closeHelp;
+  const cx = W / 2, x = cx - cardW / 2, y = (H - cardH) / 2;
+  ctx.fillStyle = 'rgba(0,0,0,0.82)'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#18241d'; roundRect(x, y, cardW, cardH, 16); ctx.fill();
+  ctx.strokeStyle = '#ffe066'; ctx.lineWidth = 2; ctx.stroke();
+  text('HOW TO PLAY', cx, y + 40, isPortrait ? 26 : 28, '#ffe066');
+  const lines = isPortrait ? [
+    ['AIM & TIME', 'Tap a direction on the bottom Shot Pad (or swipe anywhere) right as the ball reaches the bat.'],
+    ['BLOCK & RAMP', 'Tap the center circle to block. Aim straight down on pace deliveries for a cheeky ramp over the keeper!'],
+    ['READ THE BALL', 'Drive full balls, pull short ones at you, cut short ones outside off. Hit across the line and you may edge or sky it.'],
+    ['MATCH FORMAT', `${OVERS} overs (swing, spin, express pace under lights!) • ${WICKETS} wickets.`]
+  ] : [
+    ['AIM & TIME', 'Tap or click where you want to hit just as the ball arrives (or use Arrow keys / Q / E / Space).'],
+    ['BLOCK & RAMP', 'Tap inside the circle on the batsman to block. Aim straight down on pace for a ramp over the keeper!'],
+    ['READ THE BALL', 'Drive full balls, pull short ones at you, cut short ones outside off. Playing across the line risks an edge or skyer.'],
+    ['MATCH FORMAT', `${OVERS} overs (swing, spin, express pace under lights!) • ${WICKETS} wickets.`]
+  ];
+  let cy = y + 72;
+  const maxTextW = cardW - 44;
+  for (const [hdr, body] of lines) {
+    ctx.textAlign = 'left'; ctx.font = 'bold 13px Arial'; ctx.fillStyle = '#ffe066';
+    ctx.fillText(hdr, x + 22, cy);
+    cy += 19;
+    ctx.font = `${isPortrait ? 14 : 15}px Arial`; ctx.fillStyle = '#e8efe9';
+    // Simple word-wrap so it never overflows on narrow phones
+    const words = body.split(' '); let line = '';
+    for (const wd of words) {
+      const test = line ? line + ' ' + wd : wd;
+      if (ctx.measureText(test).width > maxTextW) { ctx.fillText(line, x + 22, cy); cy += 19; line = wd; }
+      else line = test;
+    }
+    if (line) { ctx.fillText(line, x + 22, cy); cy += 26; }
+  }
+  drawButton(UI.closeHelp, 'GOT IT!', '#2e8b47', '#fff', 18);
 }
 
 function drawOverlay() {
+  if (showHelp) return drawHelpModal();
   if (state === 'play' && !paused) return;
-  ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(0,0,0,0.68)'; ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
   if (paused && state === 'play') {
-    text('PAUSED', W / 2, 220, 56); text('Tap to resume', W / 2, 280, 26, '#ffe066');
+    text('PAUSED', W / 2, H * 0.42, 50);
+    text('Tap anywhere to resume', W / 2, H * 0.52, 22, '#ffe066');
+    drawHelpIconButton(); drawHintButton();
   } else if (state === 'menu') {
-    text('STICK CRICKET', W / 2, 80, 54, '#ffe066');
-    ctx.font = '20px Arial';
-    ['You\'re the batsman. The ball comes towards you from the bowler.',
-     'TAP WHERE YOU WANT TO HIT IT, just as the ball reaches the bat:',
-     'left = leg side   •   up = straight   •   right = off side   •   below = behind (straight below = ramp)',
-     'Tap ON the batsman (inside the circle) to block.  HINTS button = coaching tips',
-     'Play with the ball: cut short ones outside off, pull short ones at you,',
-     'drive the full ones. Hit across the line and you\'ll edge it or sky it.',
-     `${OVERS} overs (fast, spin, express pace) • ${WICKETS} wickets • Best: ${best}`
-    ].forEach((t, i) => ctx.fillText(t, W / 2, 135 + i * 33));
-    text('TAP TO BAT', W / 2, 395, 34, '#ffe066');
-    drawHintButton();
+    const ty = isPortrait ? H * 0.25 : H * 0.24;
+    text('STICK CRICKET', W / 2, ty, isPortrait ? 44 : 58, '#ffe066');
+    text('3 OVERS • SWING, SPIN & LIGHTS', W / 2, ty + 34, isPortrait ? 14 : 17, '#cfe8d5', 'center', false);
+    // Best score badge
+    const bw = 170;
+    ctx.fillStyle = 'rgba(255,255,255,0.12)'; roundRect(W / 2 - bw / 2, ty + 54, bw, 34, 17); ctx.fill();
+    text(`BEST SCORE: ${best}`, W / 2, ty + 76, 15, '#fff', 'center', false);
+    drawButton(UI.playBtn, 'PLAY', '#2e9b4b', '#fff', 26);
+    drawButton(UI.helpBtn, '? HOW TO PLAY', 'rgba(255,255,255,0.15)', '#fff', 14);
+    drawButton(UI.hintBtn, hints ? 'HINTS: ON' : 'HINTS: OFF', hints ? '#e0b800' : 'rgba(255,255,255,0.15)', hints ? '#111' : '#fff', 14);
+    if ('vibrate' in navigator) {
+      drawButton(UI.hapBtn, haptics ? 'HAPTICS: ON' : 'HAPTICS: OFF', 'rgba(255,255,255,0.1)', '#ddd', 13);
+    }
   } else if (state === 'over') {
-    text('INNINGS OVER', W / 2, 160, 54);
-    text(`You scored ${score}/${wickets} off ${balls} balls`, W / 2, 225, 32);
-    text(score >= best && score > 0 ? '🏆 New best score!' : `Best: ${best}`, W / 2, 275, 30, '#ffe066');
-    text('TAP TO PLAY AGAIN', W / 2, 350, 30, '#ffe066');
-    drawHintButton();
+    const oy = isPortrait ? H * 0.27 : H * 0.28;
+    text('INNINGS OVER', W / 2, oy, isPortrait ? 42 : 54);
+    text(`You scored ${score}/${wickets} off ${balls} balls`, W / 2, oy + 56, isPortrait ? 24 : 30);
+    text(score >= best && score > 0 ? '🏆 New best score!' : `Best: ${best}`, W / 2, oy + 100, isPortrait ? 22 : 26, '#ffe066');
+    drawButton(UI.playBtn, 'PLAY AGAIN', '#2e9b4b', '#fff', 24);
+    drawButton(UI.helpBtn, '? HOW TO PLAY', 'rgba(255,255,255,0.15)', '#fff', 14);
+    drawButton(UI.hintBtn, hints ? 'HINTS: ON' : 'HINTS: OFF', hints ? '#e0b800' : 'rgba(255,255,255,0.15)', hints ? '#111' : '#fff', 14);
   }
 }
 
@@ -732,39 +1510,118 @@ function draw() {
     const k = phaseT < 400 ? 1 : 0.12;
     setSky(cur.x + (tx - cur.x) * k, cur.z + ((tz - 3) - cur.z) * k);
   }
+  const sx = cv.width / W, sy = cv.height / H;
+  let ox = 0, oy = 0;
+  if (shake.t > 0) {
+    const mag = shake.mag * (shake.t / shake.dur);
+    ox = (Math.random() - 0.5) * 2 * mag;
+    oy = (Math.random() - 0.5) * 2 * mag;
+  }
+  ctx.setTransform(sx, 0, 0, sy, ox * sx, oy * sy);
   if (bowler) drawScene(); else { ctx.fillStyle = '#3c8d2f'; ctx.fillRect(0, 0, W, H); }
+  ctx.setTransform(sx, 0, 0, sy, 0, 0); // HUD stays rock-steady during shake
   drawHUD(); drawOverlay();
 }
 
 let last = performance.now();
 function loop(now) {
   const dt = Math.min(now - last, 40); last = now;
-  if (!paused) update(dt);
+  if (!paused && !showHelp) {
+    if (hitStop > 0) hitStop = Math.max(0, hitStop - dt);
+    else update(dt);
+  }
   draw();
   requestAnimationFrame(loop);
 }
 
-// ===================== input =====================
-function toggleHints() { hints = !hints; localStorage.setItem('stickHints', hints ? '1' : '0'); say(hints ? 'Hints ON' : 'Hints OFF', '#ffd600', '', 900); }
-function handleTap(cx, cy) {
+// ===================== input (zero-lag tap, portrait shot pad & swipe) =====================
+function toggleHints() { hints = !hints; localStorage.setItem('stickHints', hints ? '1' : '0'); buzz([10]); say(hints ? 'Hints ON' : 'Hints OFF', '#ffd600', '', 900); }
+function toggleHaptics() { haptics = !haptics; localStorage.setItem('stickHaptics', haptics ? '1' : '0'); if (haptics) buzz([18]); }
+
+function toLogical(cx, cy) {
   const r = cv.getBoundingClientRect();
-  const x = (cx - r.left) * W / r.width, y = (cy - r.top) * H / r.height;
-  if (x > HINT.x - 6 && x < HINT.x + HINT.w + 4 && y < HINT.y + HINT.h + 10) { toggleHints(); return; }
-  if (state === 'menu' || state === 'over') { newInnings(); return; }
-  if (x > PAUSE.x - 4 && y < PAUSE.y + PAUSE.h + 10) { paused = !paused; return; }
+  return { x: (cx - r.left) * W / r.width, y: (cy - r.top) * H / r.height };
+}
+
+function aimFromPoint(x, y) {
+  if (isPortrait) {
+    const pad = padGeom();
+    if (y >= pad.y - pad.r * 1.45) {
+      const dx = x - pad.x, dy = y - pad.y;
+      return Math.hypot(dx, dy) < pad.blockR ? { block: true } : { ang: Math.atan2(dx, -dy) };
+    }
+  }
+  const b = batsmanScreen(), dx = x - b.x, dy = y - b.y;
+  return Math.hypot(dx, dy) < BLOCK_R ? { block: true } : { ang: Math.atan2(dx, -dy) };
+}
+
+function handlePointerDown(e) {
+  e.preventDefault();
+  const { x, y } = toLogical(e.clientX, e.clientY);
+  if (showHelp) {
+    if (inRect(x, y, UI.closeHelp, 12) || Math.abs(x - W / 2) > UI.closeHelp.cardW / 2 || Math.abs(y - H / 2) > UI.closeHelp.cardH / 2) {
+      showHelp = false; buzz([8]);
+    }
+    return;
+  }
+  if (state === 'menu' || state === 'over') {
+    if (inRect(x, y, UI.helpBtn)) { showHelp = true; buzz([8]); return; }
+    if (inRect(x, y, UI.hintBtn)) { toggleHints(); return; }
+    if (state === 'menu' && 'vibrate' in navigator && inRect(x, y, UI.hapBtn)) { toggleHaptics(); return; }
+    if (inRect(x, y, UI.playBtn, 14)) { buzz([15]); newInnings(); return; }
+    return;
+  }
+  if (inRect(x, y, UI.help)) { showHelp = true; buzz([8]); return; }
+  if (inRect(x, y, UI.hint)) { toggleHints(); return; }
+  if (inRect(x, y, UI.pause)) { paused = !paused; buzz([8]); return; }
   if (paused) { paused = false; return; }
   if (cam !== KEEPER_CAM) return;
-  const b = batsmanScreen(), dx = x - b.x, dy = y - b.y;
-  const opt = Math.hypot(dx, dy) < BLOCK_R ? { block: true } : { ang: Math.atan2(dx, -dy) };
-  if (!swing && phase !== 'dead' && phase !== 'hit') aimFx = { t: 600, ...opt };
+
+  // Support both instant 0ms tap AND hold-then-swipe on touchscreens
+  if (!ball.active && e.pointerType === 'touch') {
+    drag = { id: e.pointerId, sx: x, sy: y, t0: performance.now(), swiped: false };
+    return;
+  }
+  const opt = aimFromPoint(x, y);
+  if (!swing && phase !== 'dead' && phase !== 'hit' && phase !== 'appeal') aimFx = { t: 600, ...opt };
   swingAt(opt);
 }
-document.addEventListener('pointerdown', e => { e.preventDefault(); handleTap(e.clientX, e.clientY); }, { passive: false });
+
+function handlePointerMove(e) {
+  if (!drag || e.pointerId !== drag.id || drag.swiped) return;
+  const { x, y } = toLogical(e.clientX, e.clientY);
+  if (!ball.active) { drag.sx = x; drag.sy = y; return; } // let thumb settle during run-up
+  const dx = x - drag.sx, dy = y - drag.sy;
+  if (Math.hypot(dx, dy) >= 22) {
+    drag.swiped = true;
+    const opt = { ang: Math.atan2(dx, -dy) };
+    if (!swing && phase !== 'dead' && phase !== 'hit' && phase !== 'appeal') aimFx = { t: 600, ...opt };
+    swingAt(opt);
+  }
+}
+
+function handlePointerUp(e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  const d = drag; drag = null;
+  if (d.swiped) return;
+  // Quick tap during run-up = practice swing; release after ball released = block
+  const { x, y } = toLogical(e.clientX, e.clientY);
+  const opt = ball.active ? { block: true } : aimFromPoint(x, y);
+  if (!swing && phase !== 'dead' && phase !== 'hit' && phase !== 'appeal') aimFx = { t: 500, ...opt };
+  swingAt(opt);
+}
+
+document.addEventListener('pointerdown', handlePointerDown, { passive: false });
+document.addEventListener('pointermove', handlePointerMove, { passive: false });
+document.addEventListener('pointerup', handlePointerUp, { passive: false });
+document.addEventListener('pointercancel', () => { drag = null; });
 ['touchstart', 'touchmove', 'touchend', 'gesturestart', 'dblclick', 'contextmenu'].forEach(ev =>
   document.addEventListener(ev, e => e.preventDefault(), { passive: false }));
-addEventListener('keydown', e => { // desktop extras
-  const map = { ArrowLeft: -1.2, ArrowUp: 0, ArrowRight: 1.3, KeyQ: -2.6, KeyE: 2.6 };
+
+addEventListener('keydown', e => {
+  const map = { ArrowLeft: -1.2, ArrowUp: 0, ArrowRight: 1.3, KeyQ: -2.6, KeyE: 2.6, KeyS: Math.PI };
   if (e.repeat) return;
+  if (showHelp && (e.code === 'Escape' || e.code === 'Space' || e.code === 'Enter')) { showHelp = false; return; }
   if (state !== 'play' && (e.code === 'Space' || e.code === 'Enter')) return newInnings();
   if (e.code === 'KeyH') { toggleHints(); return; }
   if (e.code === 'KeyP' || e.code === 'Escape') { if (state === 'play') paused = !paused; return; }
@@ -772,14 +1629,11 @@ addEventListener('keydown', e => { // desktop extras
   else if (e.code in map) { e.preventDefault(); aimFx = { t: 600, ang: map[e.code] }; swingAt({ ang: map[e.code] }); }
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'play') paused = true; });
-document.getElementById('rotate').addEventListener('pointerdown', e => { e.stopPropagation(); e.currentTarget.style.display = 'none'; });
 
-function fit() {
-  const scale = Math.min(window.innerWidth / W, window.innerHeight / H);
-  cv.style.width = Math.floor(W * scale) + 'px';
-  cv.style.height = Math.floor(H * scale) + 'px';
-}
-addEventListener('resize', fit); addEventListener('orientationchange', () => setTimeout(fit, 200)); fit();
+addEventListener('resize', fit);
+addEventListener('orientationchange', () => setTimeout(fit, 150));
+fit();
+setupPreview();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 requestAnimationFrame(loop);
