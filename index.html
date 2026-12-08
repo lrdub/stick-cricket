@@ -39,7 +39,7 @@ const SPEED = +(new URLSearchParams(location.search).get('speed') || 1); // for 
 const OVERS = 3, WICKETS = 3;
 const FIELD_C = -10, ROPE_R = 62;
 const GRAV = 1.4e-5, ROLL = 6e-6, THROW = 0.016, RUN_TIME = 1600, RUN_START = 250, FIELDER_SPEED = 0.0062, REACT = 450;
-const BAT_Z = -0.95, PAD_Z = -1.1, STUMP_HALF = 0.115 + 0.036, STUMP_H = 0.71;
+const BAT_Z = -0.95, PAD_Z = -1.1, TIMING_Z = -1.55, STUMP_HALF = 0.115 + 0.036, STUMP_H = 0.71;
 const BX = -0.12, BZ = -1.15; // batsman body position
 
 const PACE1 = { name: 'Jimmy Anders', type: 'MEDIUM-FAST SWING', kind: 'pace', speed: [0.020, 0.024], from: -29, turn: 0.012, swing: true };
@@ -175,7 +175,7 @@ function swingAt(opt) {
   swing = { t: 0, type: opt.block ? 'block' : shotType(opt.ang), ang: opt.ang };
   if (!ball.active) return; // practice swing during the run-up
   ball.swung = true;
-  const dtRaw = (BAT_Z - ball.z) / ball.speed; // ms until ball reaches bat (+ early, - late)
+  const dtRaw = (TIMING_Z - ball.z) / ball.speed; // ms until the ideal contact point by the front pad (+ early, - late)
   // judge timing by how far the ball is from the bat, scaled to medium pace: slow spin is no stricter
   // than pace in what you see, and express pace is a little tighter
   const dt = dtRaw * Math.max(0.6, Math.min(1.35, ball.speed / 0.022));
