@@ -161,6 +161,32 @@ function posLabel(name) {
   const m = { '1st slip': 'first slip', '2nd slip': 'second slip', 'Keeper': 'the keeper' };
   return m[name] || name.toLowerCase();
 }
+function deliveryDesc(b, bw) {
+  if (!b) return 'Delivery';
+  const line = b.bouncer && Math.abs(b.endX) < 0.16
+    ? 'straight at the helmet'
+    : b.endX > 0.22 ? 'outside off' : b.endX < -0.18 ? 'on the pads' : 'on the stumps';
+  if (b.bouncer) {
+    const adj = bw === PACE2 ? pick(['Fiery bouncer', 'Express bouncer']) : pick(['Sharp bouncer', 'Short bouncer']);
+    return `${adj} ${line}`;
+  }
+  if (bw && bw.kind === 'spin') {
+    const spinType = bw.turn < 0 ? 'off-break' : 'leg-break';
+    const lenAdj = b.len === 'FULL' ? 'Flighted' : b.len === 'SHORT' ? 'Dragged-short' : 'Tossed-up';
+    return `${lenAdj} ${spinType} ${line}`;
+  }
+  if (b.swingName) {
+    const lenAdj = b.len === 'FULL' ? 'Full' : b.len === 'SHORT' ? 'Short' : 'Good-length';
+    return `${lenAdj} ${b.swingName} ${line}`;
+  }
+  if (bw === PACE2) {
+    const lenTxt = b.len === 'FULL' ? 'Full express delivery' : b.len === 'SHORT' ? 'Rapid short ball' : 'Quick good-length ball';
+    return `${lenTxt} ${line}`;
+  }
+  const lenTxt = b.len === 'FULL' ? 'Full delivery' : b.len === 'SHORT' ? 'Short ball' : 'Good-length ball';
+  return `${lenTxt} ${line}`;
+}
+
 function cricketShotName(sw, hitAng, b) {
   if (!sw) return 'shot';
   if (sw.type === 'block') return (b && b.len === 'SHORT') ? 'defensive prod' : 'forward defensive';
@@ -277,25 +303,11 @@ function newBall() {
   bowlerEmote = sixStreak >= 2 ? { type: 'grumpy', t: 0 } : null;
   if (sixStreak >= 2) quip(pick(["I'm telling the captain.", "Can I bowl underarm?", "This pitch is a road!"]), -0.6, 1.9, -22, 2200, '#ffe8e8', '#700');
   fielders = makeFielders(bw.kind);
-  // Subtle Jim Maxwell field-setting notes
+  // Announce the bowler & field setting at the start of each over
   if (balls % 6 === 0) {
-    if (over === 0) commentate(`${bw.name} steaming in — two slips and a gully waiting, cover and point guarding the off side.`);
-    else if (over === 1) commentate(`${bw.name} into the attack — silly point and short leg crowding the bat, keeper standing up.`);
-    else commentate(`Under lights for the final over — ${bw.name} with two slips, gully, and fine leg back for the hook.`);
-  } else if (Math.random() < 0.32) {
-    const notes = bw.kind === 'spin'
-      ? [
-          'Silly point and short leg crouched under the helmet, waiting for the bat-pad.',
-          'The keeper up to the stumps for the spinner; cover and midwicket guarding the singles.',
-          'Slip waiting for the outside edge if it turns past the bat.'
-        ]
-      : [
-          'First and second slip crouching low in the cordon, waiting for a nick.',
-          'Mid-off and mid-on set deep, inviting the straight or cover drive.',
-          'Point and cover well placed for anything square on the off side.',
-          'Fine leg back on the rope, watching for the pull or leg glance.'
-        ];
-    commentate(pick(notes));
+    if (over === 0) commentate(`Over 1: ${bw.name} to open with medium-fast swing — two slips and a gully waiting, cover and point on the off side.`);
+    else if (over === 1) commentate(`Over 2: ${bw.name} into the attack with ${bw.type.toLowerCase()} — silly point and short leg crowding the bat, keeper standing up.`);
+    else commentate(`Over 3 under lights: ${bw.name} steaming in with express pace — two slips, gully, and fine leg back for the hook.`);
   }
   bowler = { z: bw.from, t: 0, released: false, bw };
   runners = { s: 0, target: null };
@@ -434,27 +446,9 @@ function swingAt(opt) {
     else { kind = 'edge'; ang = opt.ang >= 0 ? rand(2.35, 3.12) : rand(-3.05, -2.55); h = rand(0.012, 0.021); vy = bowler.bw.kind === 'pace' ? rand(-0.0018, 0.0042) : rand(-0.002, 0.003); }
     swing.q = q;
   }
-  hb = { x: hx, y: hy, z: hz, vx: Math.sin(ang) * h, vz: -Math.cos(ang) * h, vy, ang, bounced: false, held: null, kind, t: 0, fielder: null, fielderRef: null };
+  hb = { x: hx, y: hy, z: hz, vx: Math.sin(ang) * h, vz: -Math.cos(ang) * h, vy, ang, bounced: false, held: null, kind, t: 0, fielder: null, fielderRef: null, dropNote: null };
   ball.active = false; ball.done = true;
   phase = 'hit'; phaseT = 0; ballTrail = [];
-  // Subtle live commentary on the shot played
-  const shotNm = cricketShotName(swing, ang, ball);
-  const corr = corridorName(ang, kind);
-  if (kind === 'edge') {
-    commentate(pick(['Thick edge off the bat — carrying towards the cordon!', 'Gets an outside edge, flying behind square!']));
-  } else if (kind === 'skied') {
-    commentate(`Miscued the ${shotNm} — high in the air, fielders converging...`);
-  } else if (kind === 'block') {
-    commentate(pick([`Solid ${shotNm}, right behind the line of the ball.`, `Dead bat — neat ${shotNm}, respecting the good delivery.`]));
-  } else if (kind === 'ramp') {
-    commentate(`Cheeky ${shotNm} ${corr} — using the pace nicely!`);
-  } else if (kind === 'loft') {
-    commentate(`Cleanly struck — a handsome ${shotNm} ${corr}!`);
-  } else if (kind === 'strong') {
-    commentate(`Crisp ${shotNm} ${corr}, lovely timing.`);
-  } else {
-    commentate(`Worked away with a ${shotNm} ${corr}.`);
-  }
   // Tactile feedback: hit-stop, screen shake, haptics, burst
   if (kind === 'loft' || kind === 'ramp') {
     hitStop = 46; triggerShake(6.5, 240); buzz([26]);
@@ -654,10 +648,11 @@ function update(dt) {
       const p = P(0, STUMP_H, 0); if (p) burst(p.x, p.y, '#fa0', 36);
       umpire = { pose: 'out', t: 0 };
       quip(ball.swung ? pick(["Fresh air!", "Timber!!", "Cleaned him up!"]) : pick(["Brilliant leave, mate.", "Left a straight one!"]), 0.35, 1.3, fielders[0].z, 1900);
-      commentate(ball.swung
-        ? pick(['Clean through the gate — bowled him! Lovely delivery.', 'Beaten on the inside edge — timber, the bails are flying.'])
-        : 'Shouldered arms to a straight one — bowled. Not the leave he was hoping for.');
-      return endBall('W', 'BOWLED!', '#f55', ball.swung ? 'Missed a straight one' : 'Left a straight one!');
+      const del = deliveryDesc(ball, bowler.bw);
+      const line = ball.swung
+        ? `${del} — beaten on the inside edge, clean through the gate, bowled him.`
+        : `${del} — shouldered arms to a straight one, bowled.`;
+      return endBall('W', 'BOWLED!', '#f55', ball.swung ? 'Missed a straight one' : 'Left a straight one!', false, line);
     }
     if (ball.z >= fielders[0].z - 0.15) {
       ball.active = false;
@@ -666,17 +661,13 @@ function update(dt) {
       k.x = Math.max(-0.75, Math.min(0.85, ball.x * 0.85 + k.x * 0.15));
       keeperTake = { x: ball.x, y: ty, z: k.z - 0.15, t: 0 };
       if (!ball.swung && Math.random() < 0.4) quip(pick(["Good carry!", "Nothing doing.", "Right in the mitts!"]), k.x + 0.35, 1.35, k.z, 1300);
-      if (ball.swung) {
-        commentate(bowler.bw.kind === 'spin'
-          ? 'Beaten in the flight — cleanly collected by the keeper.'
-          : 'Play and a miss — zipped past the outside edge to the keeper.');
-      } else if (ball.bouncer) {
-        commentate('Sharp bouncer climbing past the shoulder, left well alone to the keeper.');
-      } else {
-        const lineTxt = ball.endX > 0.2 ? 'outside off' : ball.endX < -0.2 ? 'down leg' : 'past the stumps';
-        commentate(`Good carry through to the keeper — safely left alone ${lineTxt}.`);
-      }
-      return endBall(0, ball.swung ? 'Missed it' : 'Left alone', '#aaa', 'Dot ball');
+      const del = deliveryDesc(ball, bowler.bw);
+      const line = ball.swung
+        ? (bowler.bw.kind === 'spin'
+            ? `${del} — beaten in the flight, cleanly collected by the keeper.`
+            : `${del} — play and a miss past the outside edge, through to the keeper.`)
+        : `${del} — safely left alone, good carry through to the keeper.`;
+      return endBall(0, ball.swung ? 'Missed it' : 'Left alone', '#aaa', 'Dot ball', false, line);
     }
   }
 
@@ -735,7 +726,7 @@ function headHit() {
   bowlerEmote = { type: 'shocked', t: 0 };
   quip(pick(["OH! RIGHT IN THE LID!", "CRACK!!", "OUCH!!"]), 1.05, 1.45, fielders[0].z, 360, '#ffe8e8', '#800');
   say('HEAD HIT!', '#ff4444', 'Straight bouncer to the helmet!', 900);
-  commentate('Ooh, sharp bouncer right at the grille — caught him flush on the helmet!');
+  const del = deliveryDesc(ball, bowler.bw);
 
   if (outcome === 'hitwicket') {
     after(260, () => {
@@ -748,8 +739,8 @@ function headHit() {
       addBloodPool(-0.24, 0.22, rand(0.46, 0.58), 1900);
       umpire = { pose: 'out', t: 0 };
       quip(pick(["HE'S FALLEN ON HIS STUMPS!", "HIT WICKET! CALL THE MEDIC!", "OUT & KNOCKED OUT!"]), 1.05, 1.45, fielders[0].z, 2100, '#ffe8e8', '#700');
-      commentate('Staggered back onto his own stumps after that blow — hit wicket. Dreadful bit of luck.');
-      endBall('W', 'HIT WICKET!', '#f55', 'Hit in the head & fell onto the stumps!');
+      endBall('W', 'HIT WICKET!', '#f55', 'Hit in the head & fell onto the stumps!', false,
+        `${del} — nasty blow to the grille, staggers back onto his own stumps. Hit wicket.`);
     });
   } else {
     after(440, () => {
@@ -757,8 +748,8 @@ function headHit() {
       addBloodPool(-0.66, -0.80, rand(0.48, 0.62), 2000);
       umpire = { pose: 'medic', t: 0 };
       quip(pick(["GET THE PHYSIO!", "STRETCHER ON THE PITCH!", "HE'S SEEING STARS!"]), 1.05, 1.45, fielders[0].z, 2100, '#fff4d6', '#720');
-      commentate("A painful blow to the head — the physio is out, and he'll have to retire hurt.");
-      endBall('RH', 'RETIRED HURT!', '#ff8844', 'Hit in the head • Concussion sub in');
+      endBall('RH', 'RETIRED HURT!', '#ff8844', 'Hit in the head • Concussion sub in', false,
+        `${del} — caught flush on the helmet, the physio is out and he'll have to retire hurt.`);
     });
   }
 }
@@ -831,8 +822,8 @@ function lbw() {
   quip('HOWZAT?!', -0.6, 2.0, bowler.z, 1000, '#ffe066', '#111');
   quip('HOWZAT?!', 0.35, 1.35, fielders[0].z, 1000, '#ffe066', '#111');
   say('HOWZAT?!', '#ffe066', 'Umpire is checking...', 1000);
-  commentate('Big shout from bowler and keeper — struck on the front pad, umpire having a long look...');
   buzz([15, 45, 15]);
+  const del = deliveryDesc(ball, bowler.bw);
 
   after(980, () => {
     if (!hawkEye) return;
@@ -841,13 +832,13 @@ function lbw() {
       umpire = { pose: 'notout', t: 0 };
       bowlerEmote = { type: 'grumpy', t: 0 };
       quip(pick(["Close one!", "That was miles high!"]), 0.35, 1.35, fielders[0].z, 1400);
-      commentate(`Umpire shakes his head — not out. ${why}, according to Hawk-Eye.`);
-      endBall(0, 'NOT OUT', '#9f9', why);
+      endBall(0, 'NOT OUT', '#9f9', why, false,
+        `${del} — big LBW shout on the pad, not out; ${why.toLowerCase()}.`);
     } else {
       umpire = { pose: 'out', t: 0 };
       triggerShake(6, 220); buzz([40, 30, 60]);
-      commentate('Up goes the finger — trapped plumb in front, LBW.');
-      endBall('W', 'LBW! OUT', '#f55', 'Plumb, hitting the stumps');
+      endBall('W', 'LBW! OUT', '#f55', 'Plumb, hitting the stumps', false,
+        `${del} — struck on the front pad, up goes the finger, plumb LBW.`);
     }
   });
 }
@@ -943,20 +934,26 @@ function updateHit(dt) {
         const sp = P(sx, 3.0, sz);
         if (sp && !caught) burst(sp.x, sp.y, '#f4b41a', 26, 0.0012);
       }
+      const del = deliveryDesc(ball, bowler.bw);
       const shotNm = cricketShotName(swing, hb.ang, ball);
       const corr = corridorName(hb.ang, hb.kind);
-      if (six) {
-        commentate(pick([
-          `Cleanly struck — a handsome ${shotNm} ${corr}, all the way for six.`,
-          `Out of the middle! That ${shotNm} sails ${corr} into the stands for six.`
-        ]));
+      let line;
+      if (hb.dropNote) {
+        const d = hb.dropNote;
+        const dropTxt = d.spiked ? `${d.fielder} spikes his fingers on the chance` : d.parry ? `parried off ${d.fielder}'s fingertips` : `put down by ${d.fielder}`;
+        line = `${del} — ${shotNm}, ${dropTxt}, and it races away for four.`;
+      } else if (six) {
+        line = pick([
+          `${del} — cleanly struck ${shotNm} ${corr}, all the way for six.`,
+          `${del} — out of the middle, a handsome ${shotNm} ${corr} into the stands for six.`
+        ]);
       } else {
-        commentate(pick([
-          `A lovely ${shotNm} ${corr} — races across the turf for four.`,
-          `Threaded neatly ${corr} with the ${shotNm}, four runs.`
-        ]));
+        line = pick([
+          `${del} — lovely ${shotNm} ${corr}, racing across the turf for four.`,
+          `${del} — threaded neatly ${corr} with the ${shotNm} for four.`
+        ]);
       }
-      return endBall(six ? 6 : 4, six ? 'SIX!' : 'FOUR!', six ? '#ff0' : '#0ff', describe(), true);
+      return endBall(six ? 6 : 4, six ? 'SIX!' : 'FOUR!', six ? '#ff0' : '#0ff', describe(), true, line);
     }
     // fielders: check closest intercept first for realistic catch priority
     let bestCatch = null, bestF = null;
@@ -985,14 +982,17 @@ function updateHit(dt) {
         const title = screamer ? pick(['WHAT A SCREAMER!', 'BLINDER!']) : isBehind ? 'CAUGHT BEHIND!' : 'CAUGHT!';
         const sub = screamer ? `Diving catch by ${f.name}` : c.type === 'leap' ? `Leaping grab by ${f.name}` : c.type === 'low' ? `Low scoop by ${f.name}` : `by ${f.name}`;
         quip(screamer ? pick(["UNBELIEVABLE!", "SUPERMAN!!", "WHAT A GRAB!"]) : pick(["GOT HIM!", "EASY!", "IN THE BUCKET!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.75, c.iz, 1600);
+        const del = deliveryDesc(ball, bowler.bw);
+        const shotNm = cricketShotName(swing, hb.ang, ball);
         const fn = posLabel(f.name);
-        if (screamer) commentate(`What a remarkable diving catch from ${fn}! Plucked right out of thin air.`);
-        else if (isBehind) commentate('Nick through to the keeper — caught behind! Clean take in the gloves.');
-        else if (c.type === 'low') commentate(`Low chance — ${fn} gets the fingers underneath it, cleanly taken.`);
-        else if (c.type === 'leap') commentate(`Edged high, and ${fn} leaps well to reel it in.`);
-        else if (f.close) commentate(`Popped up close to the bat — ${fn} makes no mistake. Sharp catch.`);
-        else commentate(`In the air... and ${fn} settles underneath it. Simple catch.`);
-        return endBall('W', title, '#f55', sub, true);
+        let line;
+        if (screamer) line = `${del} — ${hb.kind === 'edge' ? 'edged' : shotNm}, and ${fn} takes a remarkable diving catch!`;
+        else if (isBehind) line = `${del} — thin nick off the bat, caught behind cleanly by the keeper.`;
+        else if (c.type === 'low') line = `${del} — low chance off the ${shotNm}, ${fn} scoops it inches off the turf.`;
+        else if (c.type === 'leap') line = `${del} — edged high, and ${fn} leaps well to reel it in.`;
+        else if (f.close) line = `${del} — popped up off the ${shotNm}, sharp close-in catch by ${fn}.`;
+        else line = `${del} — miscued the ${shotNm} into the air, simple catch for ${fn}.`;
+        return endBall('W', title, '#f55', sub, true, line);
       }
       f.dropped = true;
       const spiked = (++dropCount % 3 === 0);
@@ -1003,16 +1003,14 @@ function updateHit(dt) {
         if (hp) { burst(hp.x, hp.y, '#ff5a26', 16, 0.0006); burst(hp.x, hp.y, '#ffe066', 10, 0.0005); }
       }
       const parry = c.reachFrac > 0.62 && c.spd > 0.017;
-      const fn = posLabel(f.name);
+      hb.dropNote = { fielder: posLabel(f.name), spiked, parry };
       if (parry) {
         if (spiked) {
           say('SPIKED HIS FINGERS!', '#ff7043', f.name + ' jams his fingers & shakes it off!', 1600);
           quip(pick(["OW!! MY FINGERS!!", "AAAH! JAMMED IT!!", "STINGER!! OW OW OW!!", "NEED SOME ICE!!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.85, c.iz, 1900, '#ffe0d6', '#a00');
-          commentate(`Ouch — ${fn} has jammed his fingers on that one, shaking the hand out. That'll sting.`);
         } else {
           say('OFF THE FINGERTIPS!', '#fc6', f.name + ' gets a hand to it!', 1200);
           quip(pick(["So close!", "Just got fingertips!", "Almost had it!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.6, c.iz, 1400, '#fff4d6', '#520');
-          commentate(`Full stretch from ${fn}, just brushes the fingertips — half a chance goes begging.`);
         }
         hb.x = c.ix; hb.y = Math.max(0.12, c.iy); hb.z = c.iz;
         const defl = rand(-0.28, 0.28), co = Math.cos(defl), si = Math.sin(defl), keep = rand(0.45, 0.62);
@@ -1022,11 +1020,9 @@ function updateHit(dt) {
         if (spiked) {
           say('SPIKED HIS FINGERS!', '#ff7043', f.name + ' jams his fingers & shakes it off!', 1600);
           quip(pick(["OW!! MY FINGERS!!", "AAAH! JAMMED IT!!", "STINGER!! OW OW OW!!", "NEED SOME ICE!!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.85, c.iz, 1900, '#ffe0d6', '#a00');
-          commentate(`Ouch — ${fn} has spiked his fingers there, shaking the hand out in pain.`);
         } else {
           say('DROPPED!', '#fc6', f.name + ' puts it down!', 1200);
           quip(pick(["Sun was in my eyes!", "Butterfingers!", "Too hot to handle!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.6, c.iz, 1400, '#fff4d6', '#520');
-          commentate(`Oh, ${fn} has put that down — he'll be disappointed with that one.`);
         }
         hb.vx *= 0.25; hb.vz *= 0.25; hb.vy = 0.002; hb.bounced = true;
       }
@@ -1080,19 +1076,26 @@ function fieldBall(f) {
 
 function finishRuns() {
   const r = runners.target;
+  const del = deliveryDesc(ball, bowler.bw);
   const shotNm = cricketShotName(swing, hb.ang, ball);
+  const corr = corridorName(hb.ang, hb.kind);
   const fn = posLabel(hb.fielder);
-  if (r === 0) {
-    if (hb.kind === 'block') commentate(`Solid ${shotNm} — ${fn} tidies up cleanly, no run.`);
-    else commentate(`${cap(shotNm)} straight to ${fn} — tidy stop, no run there.`);
+  const rTxt = r === 0 ? 'no run' : r === 1 ? 'one run' : r === 2 ? 'two runs' : 'three runs';
+  let line;
+  if (hb.dropNote) {
+    const d = hb.dropNote;
+    const dropTxt = d.spiked
+      ? `${d.fielder} spikes his fingers and shakes the hand out`
+      : d.parry ? `parried off ${d.fielder}'s fingertips` : `put down by ${d.fielder}`;
+    const cleanTxt = fn === d.fielder ? `recovers for ${rTxt}` : `${fn} tidies up for ${rTxt}`;
+    line = `${del} — ${hb.kind === 'edge' ? 'edged' : shotNm}, ${dropTxt}; ${cleanTxt}.`;
+  } else if (r === 0) {
+    if (hb.kind === 'block') line = `${del} — solid ${shotNm}, ${fn} keeps an eye on it, no run.`;
+    else line = `${del} — ${shotNm} straight to ${fn}, tidy stop, no run.`;
   } else {
-    const rTxt = r === 1 ? 'a quick single' : r === 2 ? 'two runs' : 'three well-run';
-    commentate(pick([
-      `${cap(fn)} gets across to cut off the ${shotNm} — ${rTxt} taken.`,
-      `Good ${shotNm} into the gap; ${fn} chases it down to keep them to ${r === 1 ? 'the single' : r}.`
-    ]));
+    line = `${del} — ${shotNm} ${corr}, ${fn} tidies up to keep them to ${rTxt}.`;
   }
-  endBall(r, r === 0 ? (hb.kind === 'block' ? 'Solid block' : 'Fielded') : r + (r > 1 ? ' runs' : ' run'), r ? '#fff' : '#aaa', describe(), true);
+  endBall(r, r === 0 ? (hb.kind === 'block' ? 'Solid block' : 'Fielded') : r + (r > 1 ? ' runs' : ' run'), r ? '#fff' : '#aaa', describe(), true, line);
 }
 
 function describe() {
@@ -1103,7 +1106,7 @@ function describe() {
   return name;
 }
 
-function endBall(result, label, color, sub, keepCam) {
+function endBall(result, label, color, sub, keepCam, commLine) {
   if (phase === 'dead') return;
   if (!ball.swung && !hint) {
     hint = headHitFx
@@ -1113,6 +1116,7 @@ function endBall(result, label, color, sub, keepCam) {
   phase = 'dead'; ball.done = true;
   balls++;
   const prevScore = score;
+  let milestoneNote = '';
   if (result === 'W') {
     wickets++; sixStreak = 0;
     if (!headHitFx) bowlerEmote = { type: 'airplane', t: 0 };
@@ -1132,17 +1136,25 @@ function endBall(result, label, color, sub, keepCam) {
         milestones[m] = true;
         batEmote = { type: 'raise', m, t: 0 };
         sub = (sub ? sub + ' • ' : '') + (m === 50 ? 'FIFTY! RAISE THE BAT!' : `${m} UP! 👏`);
-        commentate(m === 50 ? 'Raises the bat to the pavilion — a very fine fifty, superbly constructed.' : `Brings up ${m} — building a handy little innings here.`);
+        milestoneNote = m === 50 ? ' Raises the bat for a fine fifty.' : ` Brings up ${m}.`;
         burst(W / 2, H * 0.42, '#ffe066', 40);
       }
     }
   }
   thisOver.push(result); lastResult = result;
+  const overDone = balls % 6 === 0;
+  const inningsDone = wickets >= WICKETS || balls >= OVERS * 6;
+  if (commLine) {
+    let full = commLine + milestoneNote;
+    if (inningsDone) full += ` That's the innings — ${score} for ${wickets}.`;
+    else if (overDone) full += ` End of over ${balls / 6}: ${score} for ${wickets}.`;
+    commentate(full);
+  }
   say(label, color, sub, headHitFx ? 2450 : 1700);
   if (result === 6 || result === 4) { const p = P(hb.x, hb.y, hb.z); if (p) burst(p.x, p.y, color, 34); }
-  const delay = headHitFx ? 2600 : hawkEye ? 1750 : keepCam ? 1650 : 1450;
+  const delay = headHitFx ? 2600 : overDone ? 2150 : hawkEye ? 1750 : keepCam ? 1650 : 1450;
   after(delay, () => {
-    if (wickets >= WICKETS || balls >= OVERS * 6) {
+    if (inningsDone) {
       state = 'over';
       if (score > best) { best = score; localStorage.setItem('stickBest', best); }
     } else newBall();
@@ -2170,13 +2182,13 @@ function drawCommentary() {
   const alpha = Math.min(1, 0.25 + comm.age / 220);
   ctx.save();
   ctx.globalAlpha = alpha;
-  const fs = isPortrait ? 12.5 : 13.5;
+  const fs = isPortrait ? 12 : 13.5;
   ctx.font = `italic ${fs}px Georgia, "Times New Roman", serif`;
   const badgeW = 30;
-  const maxBoxW = isPortrait ? W - safe.left - safe.right - 16 : Math.min(640, W - safe.left - safe.right - 36);
+  const maxBoxW = isPortrait ? W - safe.left - safe.right - 16 : Math.min(720, W - safe.left - safe.right - 28);
   const maxTextW = maxBoxW - badgeW - 24;
 
-  // Word-wrap up to 2 lines cleanly
+  // Word-wrap up to 3 lines cleanly so end-of-over score calls never clip
   const words = comm.text.split(' ');
   const lines = [];
   let cur = '';
@@ -2184,10 +2196,10 @@ function drawCommentary() {
     const test = cur ? cur + ' ' + wd : wd;
     if (ctx.measureText(test).width > maxTextW && cur) {
       lines.push(cur); cur = wd;
-      if (lines.length === 2) break;
+      if (lines.length === 3) break;
     } else cur = test;
   }
-  if (cur && lines.length < 2) lines.push(cur);
+  if (cur && lines.length < 3) lines.push(cur);
 
   const textW = Math.max(...lines.map(l => ctx.measureText(l).width));
   const boxW = isPortrait ? maxBoxW : Math.min(maxBoxW, Math.max(220, textW + badgeW + 26));
