@@ -130,7 +130,7 @@ let ballTrail = [], crowdCheer = 0, hawkEye = null, spectatorFx = null;
 let umpire = { pose: 'idle', t: 0 };
 let bubbles = [], pigeon = null, streaker = null, duck = null;
 let headHitFx = null, bloodPools = [], bloodDrops = [], keeperTake = null, dropCount = 0;
-let comm = { text: '', age: 0 };
+let comm = { text: '', shown: 0, age: 0, done: true };
 let sixStreak = 0, bowlerEmote = null, batEmote = null, milestones = {}, seenPigeon = false, seenStreaker = false;
 let drag = null;
 
@@ -150,10 +150,33 @@ function quipScreen(text, sx, sy, dur = 1800, bg = '#fff', fg = '#111') {
   if (bubbles.length > 4) bubbles.shift();
 }
 
-// ===================== Jim Maxwell-style subtle commentary =====================
-function commentate(line) {
+// ===================== Jim Maxwell-style subtle progressive commentary =====================
+function commentate(line, done = true) {
   if (!line) return;
-  comm = { text: line, age: 0 };
+  comm = { text: line, shown: 0, age: 0, done };
+}
+function appendCommentary(extra, done = false) {
+  if (!extra) return;
+  if (!comm.text) { comm = { text: extra.trim(), shown: 0, age: 0, done }; return; }
+  comm.text += extra;
+  if (done) comm.done = true;
+}
+function shotClauseFor(sw, hitAng, kind, b) {
+  const shotNm = cricketShotName(sw, hitAng, b);
+  const corr = corridorName(hitAng, kind);
+  if (kind === 'edge') return Math.abs(wrap((hitAng || 0) - Math.PI)) < 0.25 ? ' — thin nick off the bat' : ' — thick edge behind square';
+  if (kind === 'skied') return ` — miscued the ${shotNm} high into the air`;
+  if (kind === 'block') return ` — solid ${shotNm}`;
+  if (kind === 'ramp') return ` — cheeky ${shotNm} over the keeper`;
+  if (kind === 'loft') return ` — cleanly struck ${shotNm} ${corr}`;
+  if (kind === 'strong') return ` — crisp ${shotNm} ${corr}`;
+  return ` — ${shotNm} ${corr}`;
+}
+function ensureShotCommentated() {
+  if (hb && !hb.shotAdded && hb.shotClause) {
+    hb.shotAdded = true;
+    appendCommentary(hb.shotClause, false);
+  }
 }
 function cap(s) { return s ? s[0].toUpperCase() + s.slice(1) : ''; }
 function posLabel(name) {
@@ -278,7 +301,7 @@ function newInnings() {
   sixStreak = 0; bowlerEmote = null; batEmote = null; milestones = {};
   seenPigeon = false; seenStreaker = false; streaker = null; duck = null;
   headHitFx = null; bloodPools = []; bloodDrops = []; keeperTake = null;
-  comm = { text: '', age: 0 };
+  comm = { text: '', shown: 0, age: 0, done: true };
   showHelp = false; paused = false;
   state = 'play'; newBall();
 }
@@ -446,9 +469,11 @@ function swingAt(opt) {
     else { kind = 'edge'; ang = opt.ang >= 0 ? rand(2.35, 3.12) : rand(-3.05, -2.55); h = rand(0.012, 0.021); vy = bowler.bw.kind === 'pace' ? rand(-0.0018, 0.0042) : rand(-0.002, 0.003); }
     swing.q = q;
   }
-  hb = { x: hx, y: hy, z: hz, vx: Math.sin(ang) * h, vz: -Math.cos(ang) * h, vy, ang, bounced: false, held: null, kind, t: 0, fielder: null, fielderRef: null, dropNote: null };
+  hb = { x: hx, y: hy, z: hz, vx: Math.sin(ang) * h, vz: -Math.cos(ang) * h, vy, ang, bounced: false, held: null, kind, t: 0, fielder: null, fielderRef: null, dropNote: null, shotAdded: false, fieldAdded: false, shotClause: shotClauseFor(swing, ang, kind, ball) };
   ball.active = false; ball.done = true;
   phase = 'hit'; phaseT = 0; ballTrail = [];
+  // Stage 1: as soon as the batsman hits it, describe the ball bowled
+  commentate(deliveryDesc(ball, bowler.bw), false);
   // Tactile feedback: hit-stop, screen shake, haptics, burst
   if (kind === 'loft' || kind === 'ramp') {
     hitStop = 46; triggerShake(6.5, 240); buzz([26]);
@@ -518,7 +543,10 @@ function update(dt) {
   // Ambient sky clouds
   for (const c of CLOUDS) { c.x += c.v * dt / 1000; if (c.x > 1.2) c.x = -0.2; }
   if (msgTimer > 0) msgTimer -= dt;
-  if (comm.text) comm.age += dt;
+  if (comm.text) {
+    comm.age += dt;
+    if (comm.shown < comm.text.length) comm.shown = Math.min(comm.text.length, comm.shown + dt * 0.14);
+  }
   if (banner && (banner.t -= dt) <= 0) banner = null;
   if (aimFx) aimFx.t -= dt;
   if (crowdCheer > 0) crowdCheer -= dt;
@@ -726,7 +754,7 @@ function headHit() {
   bowlerEmote = { type: 'shocked', t: 0 };
   quip(pick(["OH! RIGHT IN THE LID!", "CRACK!!", "OUCH!!"]), 1.05, 1.45, fielders[0].z, 360, '#ffe8e8', '#800');
   say('HEAD HIT!', '#ff4444', 'Straight bouncer to the helmet!', 900);
-  const del = deliveryDesc(ball, bowler.bw);
+  commentate(`${deliveryDesc(ball, bowler.bw)} — caught flush on the helmet`, false);
 
   if (outcome === 'hitwicket') {
     after(260, () => {
@@ -739,8 +767,8 @@ function headHit() {
       addBloodPool(-0.24, 0.22, rand(0.46, 0.58), 1900);
       umpire = { pose: 'out', t: 0 };
       quip(pick(["HE'S FALLEN ON HIS STUMPS!", "HIT WICKET! CALL THE MEDIC!", "OUT & KNOCKED OUT!"]), 1.05, 1.45, fielders[0].z, 2100, '#ffe8e8', '#700');
-      endBall('W', 'HIT WICKET!', '#f55', 'Hit in the head & fell onto the stumps!', false,
-        `${del} — nasty blow to the grille, staggers back onto his own stumps. Hit wicket.`);
+      appendCommentary(', staggers back onto his own stumps — hit wicket.', true);
+      endBall('W', 'HIT WICKET!', '#f55', 'Hit in the head & fell onto the stumps!', false);
     });
   } else {
     after(440, () => {
@@ -748,8 +776,8 @@ function headHit() {
       addBloodPool(-0.66, -0.80, rand(0.48, 0.62), 2000);
       umpire = { pose: 'medic', t: 0 };
       quip(pick(["GET THE PHYSIO!", "STRETCHER ON THE PITCH!", "HE'S SEEING STARS!"]), 1.05, 1.45, fielders[0].z, 2100, '#fff4d6', '#720');
-      endBall('RH', 'RETIRED HURT!', '#ff8844', 'Hit in the head • Concussion sub in', false,
-        `${del} — caught flush on the helmet, the physio is out and he'll have to retire hurt.`);
+      appendCommentary(", the physio is out and he'll have to retire hurt.", true);
+      endBall('RH', 'RETIRED HURT!', '#ff8844', 'Hit in the head • Concussion sub in', false);
     });
   }
 }
@@ -822,8 +850,8 @@ function lbw() {
   quip('HOWZAT?!', -0.6, 2.0, bowler.z, 1000, '#ffe066', '#111');
   quip('HOWZAT?!', 0.35, 1.35, fielders[0].z, 1000, '#ffe066', '#111');
   say('HOWZAT?!', '#ffe066', 'Umpire is checking...', 1000);
+  commentate(`${deliveryDesc(ball, bowler.bw)} — struck on the front pad, big LBW shout`, false);
   buzz([15, 45, 15]);
-  const del = deliveryDesc(ball, bowler.bw);
 
   after(980, () => {
     if (!hawkEye) return;
@@ -832,13 +860,13 @@ function lbw() {
       umpire = { pose: 'notout', t: 0 };
       bowlerEmote = { type: 'grumpy', t: 0 };
       quip(pick(["Close one!", "That was miles high!"]), 0.35, 1.35, fielders[0].z, 1400);
-      endBall(0, 'NOT OUT', '#9f9', why, false,
-        `${del} — big LBW shout on the pad, not out; ${why.toLowerCase()}.`);
+      appendCommentary(`, not out; ${why.toLowerCase()}.`, true);
+      endBall(0, 'NOT OUT', '#9f9', why, false);
     } else {
       umpire = { pose: 'out', t: 0 };
       triggerShake(6, 220); buzz([40, 30, 60]);
-      endBall('W', 'LBW! OUT', '#f55', 'Plumb, hitting the stumps', false,
-        `${del} — struck on the front pad, up goes the finger, plumb LBW.`);
+      appendCommentary(', up goes the finger — plumb LBW.', true);
+      endBall('W', 'LBW! OUT', '#f55', 'Plumb, hitting the stumps', false);
     }
   });
 }
@@ -900,6 +928,8 @@ function tryFielderCatch(f, px, py, pz, dt) {
 function updateHit(dt) {
   const inCordon = hb && hb.z > -4.8 && hb.z < 3.8 && Math.abs(hb.x) < 5.5 && !hb.bounced && (hb.kind === 'edge' || hb.vz > -0.002);
   if (phaseT > (inCordon ? 720 : 350) && cam === KEEPER_CAM) cam = sky;
+  // Stage 2: while the ball is in flight, progressively append the shot description
+  if (hb && !hb.shotAdded && phaseT >= 220) ensureShotCommentated();
   if (phaseT > RUN_START && hb.kind !== 'block' || runners.target !== null || phaseT > 900) {
     const goal = runners.target !== null ? runners.target : 3;
     const step = dt / RUN_TIME;
@@ -934,26 +964,14 @@ function updateHit(dt) {
         const sp = P(sx, 3.0, sz);
         if (sp && !caught) burst(sp.x, sp.y, '#f4b41a', 26, 0.0012);
       }
-      const del = deliveryDesc(ball, bowler.bw);
-      const shotNm = cricketShotName(swing, hb.ang, ball);
-      const corr = corridorName(hb.ang, hb.kind);
-      let line;
-      if (hb.dropNote) {
-        const d = hb.dropNote;
-        const dropTxt = d.spiked ? `${d.fielder} spikes his fingers on the chance` : d.parry ? `parried off ${d.fielder}'s fingertips` : `put down by ${d.fielder}`;
-        line = `${del} — ${shotNm}, ${dropTxt}, and it races away for four.`;
-      } else if (six) {
-        line = pick([
-          `${del} — cleanly struck ${shotNm} ${corr}, all the way for six.`,
-          `${del} — out of the middle, a handsome ${shotNm} ${corr} into the stands for six.`
-        ]);
-      } else {
-        line = pick([
-          `${del} — lovely ${shotNm} ${corr}, racing across the turf for four.`,
-          `${del} — threaded neatly ${corr} with the ${shotNm} for four.`
-        ]);
-      }
-      return endBall(six ? 6 : 4, six ? 'SIX!' : 'FOUR!', six ? '#ff0' : '#0ff', describe(), true, line);
+      ensureShotCommentated();
+      const tail = hb.dropNote
+        ? ', and it races away for four.'
+        : six
+          ? pick([', all the way for six.', ', into the stands for six.'])
+          : pick([', racing across the turf for four.', ', away to the boundary for four.']);
+      appendCommentary(tail, true);
+      return endBall(six ? 6 : 4, six ? 'SIX!' : 'FOUR!', six ? '#ff0' : '#0ff', describe(), true);
     }
     // fielders: check closest intercept first for realistic catch priority
     let bestCatch = null, bestF = null;
@@ -982,17 +1000,17 @@ function updateHit(dt) {
         const title = screamer ? pick(['WHAT A SCREAMER!', 'BLINDER!']) : isBehind ? 'CAUGHT BEHIND!' : 'CAUGHT!';
         const sub = screamer ? `Diving catch by ${f.name}` : c.type === 'leap' ? `Leaping grab by ${f.name}` : c.type === 'low' ? `Low scoop by ${f.name}` : `by ${f.name}`;
         quip(screamer ? pick(["UNBELIEVABLE!", "SUPERMAN!!", "WHAT A GRAB!"]) : pick(["GOT HIM!", "EASY!", "IN THE BUCKET!"]), c.ix + (f.role === 'keeper' ? 0.6 : 0), 1.75, c.iz, 1600);
-        const del = deliveryDesc(ball, bowler.bw);
-        const shotNm = cricketShotName(swing, hb.ang, ball);
+        ensureShotCommentated();
         const fn = posLabel(f.name);
-        let line;
-        if (screamer) line = `${del} — ${hb.kind === 'edge' ? 'edged' : shotNm}, and ${fn} takes a remarkable diving catch!`;
-        else if (isBehind) line = `${del} — thin nick off the bat, caught behind cleanly by the keeper.`;
-        else if (c.type === 'low') line = `${del} — low chance off the ${shotNm}, ${fn} scoops it inches off the turf.`;
-        else if (c.type === 'leap') line = `${del} — edged high, and ${fn} leaps well to reel it in.`;
-        else if (f.close) line = `${del} — popped up off the ${shotNm}, sharp close-in catch by ${fn}.`;
-        else line = `${del} — miscued the ${shotNm} into the air, simple catch for ${fn}.`;
-        return endBall('W', title, '#f55', sub, true, line);
+        let tail;
+        if (screamer) tail = `, and ${fn} takes a remarkable diving catch!`;
+        else if (isBehind) tail = ', caught behind cleanly by the keeper.';
+        else if (c.type === 'low') tail = `, ${fn} scoops it inches off the turf.`;
+        else if (c.type === 'leap') tail = `, and ${fn} leaps well to reel it in.`;
+        else if (f.close) tail = `, sharp close-in catch by ${fn}.`;
+        else tail = `, simple catch for ${fn}.`;
+        appendCommentary(tail, true);
+        return endBall('W', title, '#f55', sub, true);
       }
       f.dropped = true;
       const spiked = (++dropCount % 3 === 0);
@@ -1003,7 +1021,15 @@ function updateHit(dt) {
         if (hp) { burst(hp.x, hp.y, '#ff5a26', 16, 0.0006); burst(hp.x, hp.y, '#ffe066', 10, 0.0005); }
       }
       const parry = c.reachFrac > 0.62 && c.spd > 0.017;
-      hb.dropNote = { fielder: posLabel(f.name), spiked, parry };
+      const fn = posLabel(f.name);
+      hb.dropNote = { fielder: fn, spiked, parry };
+      ensureShotCommentated();
+      appendCommentary(
+        spiked ? `, ${fn} spikes his fingers shaking the hand out`
+          : parry ? `, parried off ${fn}'s fingertips`
+          : `, put down by ${fn}`,
+        false
+      );
       if (parry) {
         if (spiked) {
           say('SPIKED HIS FINGERS!', '#ff7043', f.name + ' jams his fingers & shakes it off!', 1600);
@@ -1072,30 +1098,27 @@ function fieldBall(f) {
   hb.held = { fx: f.x, fz: f.z, tx: 0.3, tz, t: 0, pick: pickT, dur };
   hb.fielder = f.name; hb.fielderRef = f;
   f.target = null;
+  // Stage 3: append the fielding call as soon as the fielder gathers the ball
+  if (!hb.fieldAdded) {
+    hb.fieldAdded = true;
+    ensureShotCommentated();
+    const r = runners.target;
+    const fn = posLabel(f.name);
+    const rTxt = r === 0 ? 'no run' : r === 1 ? 'one run' : r === 2 ? 'two runs' : 'three runs';
+    if (hb.dropNote) {
+      const cleanTxt = fn === hb.dropNote.fielder ? `recovers for ${rTxt}` : `${fn} tidies up for ${rTxt}`;
+      appendCommentary(`; ${cleanTxt}.`, true);
+    } else if (r === 0) {
+      appendCommentary(hb.kind === 'block' ? `, ${fn} keeps an eye on it, no run.` : `, tidy stop by ${fn}, no run.`, true);
+    } else {
+      appendCommentary(`, ${fn} tidies up to keep them to ${rTxt}.`, true);
+    }
+  }
 }
 
 function finishRuns() {
   const r = runners.target;
-  const del = deliveryDesc(ball, bowler.bw);
-  const shotNm = cricketShotName(swing, hb.ang, ball);
-  const corr = corridorName(hb.ang, hb.kind);
-  const fn = posLabel(hb.fielder);
-  const rTxt = r === 0 ? 'no run' : r === 1 ? 'one run' : r === 2 ? 'two runs' : 'three runs';
-  let line;
-  if (hb.dropNote) {
-    const d = hb.dropNote;
-    const dropTxt = d.spiked
-      ? `${d.fielder} spikes his fingers and shakes the hand out`
-      : d.parry ? `parried off ${d.fielder}'s fingertips` : `put down by ${d.fielder}`;
-    const cleanTxt = fn === d.fielder ? `recovers for ${rTxt}` : `${fn} tidies up for ${rTxt}`;
-    line = `${del} — ${hb.kind === 'edge' ? 'edged' : shotNm}, ${dropTxt}; ${cleanTxt}.`;
-  } else if (r === 0) {
-    if (hb.kind === 'block') line = `${del} — solid ${shotNm}, ${fn} keeps an eye on it, no run.`;
-    else line = `${del} — ${shotNm} straight to ${fn}, tidy stop, no run.`;
-  } else {
-    line = `${del} — ${shotNm} ${corr}, ${fn} tidies up to keep them to ${rTxt}.`;
-  }
-  endBall(r, r === 0 ? (hb.kind === 'block' ? 'Solid block' : 'Fielded') : r + (r > 1 ? ' runs' : ' run'), r ? '#fff' : '#aaa', describe(), true, line);
+  endBall(r, r === 0 ? (hb.kind === 'block' ? 'Solid block' : 'Fielded') : r + (r > 1 ? ' runs' : ' run'), r ? '#fff' : '#aaa', describe(), true);
 }
 
 function describe() {
@@ -1144,11 +1167,15 @@ function endBall(result, label, color, sub, keepCam, commLine) {
   thisOver.push(result); lastResult = result;
   const overDone = balls % 6 === 0;
   const inningsDone = wickets >= WICKETS || balls >= OVERS * 6;
+  let suffix = milestoneNote;
+  if (inningsDone) suffix += ` That's the innings — ${score} for ${wickets}.`;
+  else if (overDone) suffix += ` End of over ${balls / 6}: ${score} for ${wickets}.`;
   if (commLine) {
-    let full = commLine + milestoneNote;
-    if (inningsDone) full += ` That's the innings — ${score} for ${wickets}.`;
-    else if (overDone) full += ` End of over ${balls / 6}: ${score} for ${wickets}.`;
-    commentate(full);
+    commentate(commLine + suffix, true);
+  } else if (suffix) {
+    appendCommentary(suffix, true);
+  } else {
+    comm.done = true;
   }
   say(label, color, sub, headHitFx ? 2450 : 1700);
   if (result === 6 || result === 4) { const p = P(hb.x, hb.y, hb.z); if (p) burst(p.x, p.y, color, 34); }
@@ -2188,23 +2215,29 @@ function drawCommentary() {
   const maxBoxW = isPortrait ? W - safe.left - safe.right - 16 : Math.min(720, W - safe.left - safe.right - 28);
   const maxTextW = maxBoxW - badgeW - 24;
 
-  // Word-wrap up to 3 lines cleanly so end-of-over score calls never clip
-  const words = comm.text.split(' ');
-  const lines = [];
-  let cur = '';
-  for (const wd of words) {
-    const test = cur ? cur + ' ' + wd : wd;
-    if (ctx.measureText(test).width > maxTextW && cur) {
-      lines.push(cur); cur = wd;
-      if (lines.length === 3) break;
-    } else cur = test;
-  }
-  if (cur && lines.length < 3) lines.push(cur);
+  // Progressive text reveal (streams newly appended clauses smoothly without resetting earlier text)
+  const visCount = Math.max(1, Math.floor(comm.shown));
+  const visText = comm.text.slice(0, visCount) + (!comm.done && visCount >= comm.text.length ? '…' : '');
+  const wrapLines = str => {
+    const words = str.split(' '), out = [];
+    let cur = '';
+    for (const wd of words) {
+      const test = cur ? cur + ' ' + wd : wd;
+      if (ctx.measureText(test).width > maxTextW && cur) {
+        out.push(cur); cur = wd;
+        if (out.length === 3) break;
+      } else cur = test;
+    }
+    if (cur && out.length < 3) out.push(cur);
+    return out;
+  };
+  const fullLines = wrapLines(comm.text + (!comm.done ? '…' : ''));
+  const lines = wrapLines(visText);
 
-  const textW = Math.max(...lines.map(l => ctx.measureText(l).width));
+  const textW = Math.max(...fullLines.map(l => ctx.measureText(l).width));
   const boxW = isPortrait ? maxBoxW : Math.min(maxBoxW, Math.max(220, textW + badgeW + 26));
   const lineH = isPortrait ? 15.5 : 17;
-  const boxH = lines.length * lineH + 12;
+  const boxH = fullLines.length * lineH + 12;
   const bx = Math.round((W - boxW) / 2);
   const by = isPortrait ? Math.round(safe.top + 88) : Math.round(H - safe.bottom - boxH - 8);
 
@@ -2224,7 +2257,7 @@ function drawCommentary() {
   // Calm editorial commentary text
   ctx.font = `italic ${fs}px Georgia, "Times New Roman", serif`;
   ctx.fillStyle = '#f3efe2'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  const startY = by + boxH / 2 - ((lines.length - 1) * lineH) / 2;
+  const startY = by + boxH / 2 - ((fullLines.length - 1) * lineH) / 2;
   lines.forEach((ln, i) => ctx.fillText(ln, bx + badgeW + 10, startY + i * lineH, maxTextW));
   ctx.restore();
   ctx.textBaseline = 'alphabetic';
