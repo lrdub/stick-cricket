@@ -132,7 +132,26 @@ let bubbles = [], pigeon = null, streaker = null, duck = null;
 let headHitFx = null, bloodPools = [], bloodDrops = [], keeperTake = null, dropCount = 0;
 let comm = { text: '', shown: 0, age: 0, done: true };
 let sixStreak = 0, bowlerEmote = null, batEmote = null, milestones = {}, seenPigeon = false, seenStreaker = false;
-let drag = null;
+let drag = null, mouse = { x: 0, y: 0, active: false };
+const heldDirs = new Set();
+let keyChord = null;
+const CHORD_MS = 48;
+const KEY_DIR = {
+  ArrowLeft: [-1, 0], KeyA: [-1, 0],
+  ArrowRight: [1, 0], KeyD: [1, 0],
+  ArrowUp: [0, -1], KeyW: [0, -1],
+  ArrowDown: [0, 1], KeyS: [0, 1]
+};
+const COMBO_ANG = {
+  '0,-1': 0,          // ↑ Straight drive
+  '1,-1': 0.68,       // ↑+→ Cover drive
+  '1,0': 1.55,        // → Square cut
+  '1,1': 2.55,        // ↓+→ Late cut
+  '0,1': Math.PI,     // ↓ Ramp shot
+  '-1,1': -2.55,      // ↓+← Hook / Leg glance
+  '-1,0': -1.50,      // ← Pull / Flick
+  '-1,-1': -0.68      // ↑+← On drive / Clip
+};
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
@@ -280,13 +299,33 @@ function cricketShotName(sw, hitAng, b) {
   if (sw.type === 'block') return (b && b.len === 'SHORT') ? 'defensive prod' : 'forward defensive';
   if (sw.type === 'ramp') return 'ramp shot';
   if (sw.type === 'latecut') return 'late cut';
-  if (sw.type === 'glance') return 'leg glance';
+  if (sw.type === 'glance') return (b && (b.bouncer || b.len === 'SHORT')) ? 'hook shot' : 'leg glance';
   if (sw.type === 'cut') return (b && b.len === 'SHORT') ? 'square cut' : 'cover drive';
-  if (sw.type === 'pull') return (b && b.bouncer) ? 'hook shot' : (b && b.len === 'SHORT') ? 'pull shot' : 'flick off the pads';
+  if (sw.type === 'pull') {
+    if (b && b.bouncer) return 'hook shot';
+    if (b && b.len === 'SHORT') return 'pull shot';
+    const a = hitAng != null ? hitAng : (sw.ang || 0);
+    return a > -0.95 ? 'on drive' : 'flick off the pads';
+  }
   const a = hitAng != null ? hitAng : (sw.ang || 0);
   if (a > 0.25) return 'cover drive';
   if (a < -0.25) return 'on drive';
   return 'straight drive';
+}
+function previewShotLabel(opt) {
+  if (!opt) return '';
+  if (opt.block) return 'BLOCK';
+  const a = wrap(opt.ang || 0);
+  if (Math.abs(a) < 0.35) return 'STRAIGHT DRIVE';
+  if (Math.abs(a) > 2.85) return 'RAMP';
+  if (a > 0) {
+    if (a < 1.15) return 'COVER DRIVE';
+    if (a < 2.2) return 'SQUARE CUT';
+    return 'LATE CUT';
+  }
+  if (a > -1.15) return 'ON DRIVE / CLIP';
+  if (a > -2.2) return 'PULL / FLICK';
+  return (ball && ball.active && (ball.bouncer || ball.len === 'SHORT')) ? 'HOOK' : 'HOOK / GLANCE';
 }
 function corridorName(ang, kind) {
   if (kind === 'ramp') return 'over the keeper';
@@ -336,8 +375,8 @@ function updateUI() {
   UI.helpBtn = { x: cx - btnW / 2, y: playY + 76, w: pillW, h: 44 };
   UI.hintBtn = { x: cx + 6, y: playY + 76, w: pillW, h: 44 };
   UI.hapBtn = { x: cx - 95, y: playY + 132, w: 190, h: 36 };
-  const cardW = isPortrait ? Math.min(430, W - 36) : Math.min(620, W - 80);
-  const cardH = isPortrait ? Math.min(540, H - 100) : Math.min(390, H - 60);
+  const cardW = isPortrait ? Math.min(430, W - 36) : Math.min(640, W - 80);
+  const cardH = isPortrait ? Math.min(540, H - 100) : Math.min(436, H - 44);
   UI.closeHelp = { x: cx - 90, y: (H + cardH) / 2 - 58, w: 180, h: 44, cardW, cardH };
 }
 function inRect(x, y, r, pad = 4) { return x >= r.x - pad && x <= r.x + r.w + pad && y >= r.y - pad && y <= r.y + r.h + pad; }
@@ -418,12 +457,12 @@ function newBall() {
   const turn = bw.kind === 'spin' ? bw.turn * rand(0.7, 1.3) : rand(-bw.turn, bw.turn);
   const bounceX = endX - turn * (0 - bounceZ);
   ball = { active: false, done: false, over, x: -0.6, y: 2.2, z: -19.3, rx: -0.6, ry: 2.2, rz: -19.3, speed: rand(...bw.speed) + over * 0.001,
-           bounceZ, bounceX, endX, endY, len, bouncer: isBouncer, bounced: false, padChecked: false, headChecked: false, swung: false, lastDtRaw: 0,
+           bounceZ, bounceX, endX, endY, len, bouncer: isBouncer, bounced: false, padChecked: false, headChecked: false, stumpChecked: false, swung: false, lastDtRaw: 0,
            loop: bw.kind === 'spin' ? rand(0.35, 0.6) : 0.08, swing: 0, swingName: '' };
   if (bw.swing && Math.random() < 0.65) { // the medium-fast bowler swings most balls, both ways
     const out = Math.random() < 0.55; ball.swing = (out ? 1 : -1) * rand(0.22, 0.42); ball.swingName = out ? 'outswinger' : 'inswinger';
   }
-  swing = null; phase = 'runup'; phaseT = 0;
+  swing = null; keyChord = null; phase = 'runup'; phaseT = 0;
 }
 
 function ballPos(z) {
@@ -449,7 +488,7 @@ function shotType(ang) {
 // where this ball "wants" to be hit (0 = straight, + off side, - leg side)
 function naturalAngles(x, len) {
   const side = x > 0.22 ? 'off' : x < -0.18 ? 'leg' : 'mid';
-  const t = { FULL: { off: [0.5], mid: [0], leg: [-0.6, -2.6] }, GOOD: { off: [0.9, 2.6], mid: [0.1], leg: [-1.0, -2.6] }, SHORT: { off: [1.6, 2.6], mid: [-1.3], leg: [-1.5, -2.6] } };
+  const t = { FULL: { off: [0.5], mid: [0], leg: [-0.6, -2.6] }, GOOD: { off: [0.9, 2.6], mid: [0.1], leg: [-1.0, -2.6] }, SHORT: { off: [1.6, 2.6], mid: [-1.3, -2.5], leg: [-1.5, -2.6] } };
   return t[len][side];
 }
 
@@ -460,10 +499,14 @@ function ballDesc(x, len) {
   return lbl + ' ' + side;
 }
 function shotAdvice(a) {
-  if (Math.abs(a) > 2.2) return a > 0 ? 'late cut (down-right)' : 'leg glance (down-left)';
-  if (Math.abs(a) < 0.3) return 'straight drive (up)';
-  if (a > 0) return a > 1.2 ? 'cut (right)' : 'cover drive (up-right)';
-  return a < -1.2 ? 'pull (left)' : 'flick to leg (up-left)';
+  if (Math.abs(a) > 2.2) {
+    if (a > 0) return isPortrait ? 'late cut (down-right)' : 'late cut (↓+→)';
+    const nm = (ball && (ball.bouncer || ball.len === 'SHORT')) ? 'hook' : 'leg glance';
+    return isPortrait ? `${nm} (down-left)` : `${nm} (↓+←)`;
+  }
+  if (Math.abs(a) < 0.3) return isPortrait ? 'straight drive (up)' : 'straight drive (↑)';
+  if (a > 0) return a > 1.2 ? (isPortrait ? 'cut (right)' : 'cut (→)') : (isPortrait ? 'cover drive (up-right)' : 'cover drive (↑+→)');
+  return a < -1.2 ? (isPortrait ? 'pull (left)' : 'pull (←)') : (isPortrait ? 'on drive / clip (up-left)' : 'on drive / clip (↑+←)');
 }
 function timingHint(dt, tol, dtRaw) {
   const e = Math.abs(dt), ms = Math.round(Math.abs(dtRaw) / SPEED);
@@ -487,19 +530,21 @@ function shotHint(opt) {
   return [(diff < 1.2 ? 'Close shot. ' : 'Wrong shot! ') + d + ': try ' + bestShot, diff < 1.2 ? '#fc6' : '#f77'];
 }
 
-// called on tap/swipe: { block: true } or { ang }
+// called on tap/swipe/keys: { block: true } or { ang, leadMs? }
 function swingAt(opt) {
   if (state !== 'play' || paused || showHelp || swing || phase === 'hit' || phase === 'dead' || phase === 'appeal' || phase === 'headhit') return;
   const tol = TOL[Math.floor(balls / 6)];
   swing = { t: 0, type: opt.block ? 'block' : shotType(opt.ang), ang: opt.ang };
   if (!ball.active) { buzz([6]); return; } // practice swing during run-up (resets cleanly)
   ball.swung = true;
-  const dtRaw = (TIMING_Z - ball.z) / ball.speed; // ms until ideal contact point (+ early, - late)
+  const leadMs = (opt.leadMs || 0) * SPEED;
+  const effZ = opt.effZ != null ? opt.effZ : (ball.z - ball.speed * leadMs); // compensate tiny arrow-combo chord buffer
+  const dtRaw = (TIMING_Z - effZ) / ball.speed; // ms until ideal contact point (+ early, - late)
   const dt = dtRaw * Math.max(0.6, Math.min(1.35, ball.speed / 0.022));
   ball.lastDtRaw = dtRaw;
   const err0 = Math.abs(dt);
   hint = { lines: [timingHint(dt, tol, dtRaw), shotHint(opt)] };
-  if (err0 > 150 * tol || ball.z > BAT_Z + 0.3) {
+  if (err0 > 150 * tol || effZ > BAT_Z + 0.3) {
     buzz([8]);
     // Sledging on a wild air-swing
     if (Math.random() < 0.65) {
@@ -509,7 +554,9 @@ function swingAt(opt) {
     }
     return; // missed – ball carries on to pads / stumps
   }
-  const hx = ball.x, hy = ball.y, hz = ball.z;
+  const hitZ = Math.min(ball.z, Math.max(effZ, ball.rz + 0.5));
+  const hitPos = (opt.effZ != null || leadMs > 0) ? ballPos(hitZ) : { x: ball.x, y: ball.y };
+  const hx = hitPos.x, hy = hitPos.y, hz = hitZ;
   let ang, h, vy, kind;
   if (opt.block) {
     ang = rand(-0.5, 0.5); h = rand(0.003, 0.007); vy = 0; kind = 'block';
@@ -721,61 +768,70 @@ function update(dt) {
       const k = fielders[0], targetX = Math.max(-0.68, Math.min(0.78, ball.x));
       k.x += (targetX - k.x) * Math.min(1, dt * 0.011);
     }
-    // Head-height straight bouncer impact (missed or not played)
-    if (!ball.headChecked && ball.z >= HEAD_Z) {
-      ball.headChecked = true;
-      if (ball.y >= 1.38 && ball.y <= 1.82 && ball.x > -0.22 && ball.x < 0.15) {
-        return headHit();
+    // Defer impact checks during the tiny arrow-combo chord window (<=48ms) so chords never get clipped by LBW/bowled
+    if (!keyChord) {
+      // Head-height straight bouncer impact (missed or not played)
+      if (!ball.headChecked && ball.z >= HEAD_Z) {
+        ball.headChecked = true;
+        const hp = ballPos(HEAD_Z);
+        if (hp.y >= 1.38 && hp.y <= 1.82 && hp.x > -0.22 && hp.x < 0.15) {
+          return headHit();
+        }
       }
-    }
-    // pads (LBW check)
-    if (!ball.padChecked && ball.z >= PAD_Z) {
-      ball.padChecked = true;
-      const moved = ball.swung && swing && swing.type !== 'block';
-      const [lo, hi] = moved ? [-0.38, -0.07] : [-0.3, 0.13];
-      if (ball.y < 0.65 && ball.x > lo && ball.x < hi) return lbw();
-    }
-    if (ball.z >= 0 && ball.z < 0.4 && Math.abs(ball.x) < STUMP_HALF && ball.y < STUMP_H) {
-      ball.active = false; stumpsHit = { t: 0 };
-      triggerShake(9, 320); buzz([40, 30, 60]);
-      const p = P(0, STUMP_H, 0); if (p) burst(p.x, p.y, '#fa0', 36);
-      umpire = { pose: 'out', t: 0 };
-      quip(ball.swung ? pick(["Fresh air!", "Timber!!", "Cleaned him up!"]) : pick(["Brilliant leave, mate.", "Left a straight one!"]), 0.35, 1.3, fielders[0].z, 1900);
-      const del = deliveryDesc(ball, bowler.bw);
-      const line = ball.swung
-        ? del + pickFresh('bwld', [
-            ' — CLEAN BOWLED! Timber! Right through the gate!',
-            ' — BOWLED HIM! Sends the bails cartwheeling!',
-            ' — KNOCKED HIM OVER! Furniture rearranged — timber!'
-          ])
-        : del + pickFresh('bwldL', [
-            ' — BOWLED! Left a straight one! Stumps rattled — dreadful leave!',
-            ' — OH DEAR! Shouldered arms to middle stump and hears the death rattle!'
-          ]);
-      return endBall('W', 'BOWLED!', '#f55', ball.swung ? 'Missed a straight one' : 'Left a straight one!', false, line);
-    }
-    if (ball.z >= fielders[0].z - 0.15) {
-      ball.active = false;
-      const k = fielders[0];
-      const ty = Math.max(0.22, Math.min(1.85, ball.y));
-      k.x = Math.max(-0.75, Math.min(0.85, ball.x * 0.85 + k.x * 0.15));
-      keeperTake = { x: ball.x, y: ty, z: k.z - 0.15, t: 0 };
-      if (!ball.swung && Math.random() < 0.4) quip(pick(["Good carry!", "Nothing doing.", "Right in the mitts!"]), k.x + 0.35, 1.35, k.z, 1300);
-      const del = deliveryDesc(ball, bowler.bw);
-      const line = ball.swung
-        ? del + (bowler.bw.kind === 'spin'
-            ? pickFresh('msSp', [' — BEATEN in the flight! Cleanly gathered by the keeper.', ' — turns past the bat! Nearly unscrewed himself into the pitch.'])
-            : pickFresh('msPc', [
-                ' — PLAY AND A MISS! Whizzes past the outside edge to the keeper!',
-                ' — BEATEN! Swung hard enough to cool down the grandstand!',
-                ' — Ripper of a ball, straight past the bat into the keeper\'s mitts.'
-              ]))
-        : del + pickFresh('lft', [
-            ' — wisely left alone, good carry through to the keeper.',
-            ' — shoulders arms, watched safely into the keeper\'s gloves.',
-            ' — lets it go through to the keeper, no need to flirt with that.'
-          ]);
-      return endBall(0, ball.swung ? 'Missed it' : 'Left alone', '#aaa', 'Dot ball', false, line);
+      // pads (LBW check)
+      if (!ball.padChecked && ball.z >= PAD_Z) {
+        ball.padChecked = true;
+        const pp = ballPos(PAD_Z);
+        const moved = ball.swung && swing && swing.type !== 'block';
+        const [lo, hi] = moved ? [-0.38, -0.07] : [-0.3, 0.13];
+        if (pp.y < 0.65 && pp.x > lo && pp.x < hi) return lbw();
+      }
+      if (!ball.stumpChecked && ball.z >= 0) {
+        ball.stumpChecked = true;
+        const sp = ballPos(0);
+        if (Math.abs(sp.x) < STUMP_HALF && sp.y < STUMP_H) {
+          ball.active = false; stumpsHit = { t: 0 };
+          triggerShake(9, 320); buzz([40, 30, 60]);
+          const p = P(0, STUMP_H, 0); if (p) burst(p.x, p.y, '#fa0', 36);
+          umpire = { pose: 'out', t: 0 };
+          quip(ball.swung ? pick(["Fresh air!", "Timber!!", "Cleaned him up!"]) : pick(["Brilliant leave, mate.", "Left a straight one!"]), 0.35, 1.3, fielders[0].z, 1900);
+          const del = deliveryDesc(ball, bowler.bw);
+          const line = ball.swung
+            ? del + pickFresh('bwld', [
+                ' — CLEAN BOWLED! Timber! Right through the gate!',
+                ' — BOWLED HIM! Sends the bails cartwheeling!',
+                ' — KNOCKED HIM OVER! Furniture rearranged — timber!'
+              ])
+            : del + pickFresh('bwldL', [
+                ' — BOWLED! Left a straight one! Stumps rattled — dreadful leave!',
+                ' — OH DEAR! Shouldered arms to middle stump and hears the death rattle!'
+              ]);
+          return endBall('W', 'BOWLED!', '#f55', ball.swung ? 'Missed a straight one' : 'Left a straight one!', false, line);
+        }
+      }
+      if (ball.z >= fielders[0].z - 0.15) {
+        ball.active = false;
+        const k = fielders[0];
+        const ty = Math.max(0.22, Math.min(1.85, ball.y));
+        k.x = Math.max(-0.75, Math.min(0.85, ball.x * 0.85 + k.x * 0.15));
+        keeperTake = { x: ball.x, y: ty, z: k.z - 0.15, t: 0 };
+        if (!ball.swung && Math.random() < 0.4) quip(pick(["Good carry!", "Nothing doing.", "Right in the mitts!"]), k.x + 0.35, 1.35, k.z, 1300);
+        const del = deliveryDesc(ball, bowler.bw);
+        const line = ball.swung
+          ? del + (bowler.bw.kind === 'spin'
+              ? pickFresh('msSp', [' — BEATEN in the flight! Cleanly gathered by the keeper.', ' — turns past the bat! Nearly unscrewed himself into the pitch.'])
+              : pickFresh('msPc', [
+                  ' — PLAY AND A MISS! Whizzes past the outside edge to the keeper!',
+                  ' — BEATEN! Swung hard enough to cool down the grandstand!',
+                  ' — Ripper of a ball, straight past the bat into the keeper\'s mitts.'
+                ]))
+          : del + pickFresh('lft', [
+              ' — wisely left alone, good carry through to the keeper.',
+              ' — shoulders arms, watched safely into the keeper\'s gloves.',
+              ' — lets it go through to the keeper, no need to flirt with that.'
+            ]);
+        return endBall(0, ball.swung ? 'Missed it' : 'Left alone', '#aaa', 'Dot ball', false, line);
+      }
     }
   }
 
@@ -2426,27 +2482,155 @@ function drawCommentary() {
   ctx.textBaseline = 'alphabetic';
 }
 
+// ----- Desktop 8-direction Arrow/WASD Combo Compass -----
+const COMPASS_CELLS = [
+  { dx: -1, dy: -1, arrow: '↖', label: 'ON/CLIP', ang: -0.68 },
+  { dx: 0,  dy: -1, arrow: '↑', label: 'DRIVE',   ang: 0 },
+  { dx: 1,  dy: -1, arrow: '↗', label: 'COVER',   ang: 0.68 },
+  { dx: -1, dy: 0,  arrow: '←', label: 'PULL',    ang: -1.50 },
+  { dx: 0,  dy: 0,  arrow: 'SPACE', label: 'BLOCK',   block: true },
+  { dx: 1,  dy: 0,  arrow: '→', label: 'CUT',     ang: 1.55 },
+  { dx: -1, dy: 1,  arrow: '↙', label: 'HOOK/GL', ang: -2.55 },
+  { dx: 0,  dy: 1,  arrow: '↓', label: 'RAMP',    ang: Math.PI },
+  { dx: 1,  dy: 1,  arrow: '↘', label: 'LATE',    ang: 2.55 }
+];
+function desktopCompassRect() {
+  const w = 186, h = 134;
+  return { x: Math.round(W - safe.right - w - 10), y: Math.round(safe.top + 68), w, h };
+}
+function compassOptAt(x, y) {
+  if (isPortrait || cam !== KEEPER_CAM || state !== 'play' || paused || showHelp) return null;
+  const r = desktopCompassRect();
+  if (x < r.x || x > r.x + r.w || y < r.y || y > r.y + r.h) return null;
+  const gx = r.x + 5, gy = r.y + 20, cw = 56, ch = 30, gap = 4;
+  for (let i = 0; i < COMPASS_CELLS.length; i++) {
+    const col = i % 3, row = Math.floor(i / 3);
+    const cx = gx + col * (cw + gap), cy = gy + row * (ch + gap);
+    if (x >= cx && x <= cx + cw && y >= cy && y <= cy + ch) {
+      const c = COMPASS_CELLS[i];
+      return c.block ? { block: true } : { ang: c.ang };
+    }
+  }
+  return null;
+}
+function optToCompassIdx(opt) {
+  if (!opt) return -1;
+  if (opt.block) return 4;
+  const a = wrap(opt.ang || 0);
+  if (Math.abs(a) < 0.35) return 1;
+  if (Math.abs(a) > 2.85) return 7;
+  if (a > 0) return a < 1.15 ? 2 : a < 2.2 ? 5 : 8;
+  return a > -1.15 ? 0 : a > -2.2 ? 3 : 6;
+}
+function drawDesktopCompass(activeOpt) {
+  if (isPortrait || cam !== KEEPER_CAM || state !== 'play' || paused || showHelp) return;
+  const r = desktopCompassRect();
+  let hiIdx = -1;
+  if (aimFx && aimFx.t > 0) hiIdx = optToCompassIdx(aimFx);
+  else if (keyChord) hiIdx = COMPASS_CELLS.findIndex(c => c.dx === keyChord.dx && c.dy === keyChord.dy);
+  else if (heldDirs.size > 0) {
+    const [dx, dy] = heldDirVec();
+    if (dx !== 0 || dy !== 0) hiIdx = COMPASS_CELLS.findIndex(c => c.dx === dx && c.dy === dy);
+  } else if (activeOpt) hiIdx = optToCompassIdx(activeOpt);
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(10, 18, 13, 0.78)';
+  roundRect(r.x, r.y, r.w, r.h, 10); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1; ctx.stroke();
+
+  ctx.font = 'bold 9.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+  ctx.fillStyle = 'rgba(255,224,102,0.92)'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('ARROWS / WASD COMBOS', r.x + r.w / 2, r.y + 11);
+
+  const gx = r.x + 5, gy = r.y + 20, cw = 56, ch = 30, gap = 4;
+  for (let i = 0; i < COMPASS_CELLS.length; i++) {
+    const c = COMPASS_CELLS[i], col = i % 3, row = Math.floor(i / 3);
+    const cx = gx + col * (cw + gap), cy = gy + row * (ch + gap);
+    const hi = i === hiIdx;
+    ctx.fillStyle = hi ? '#ffe066' : (c.block ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.08)');
+    roundRect(cx, cy, cw, ch, 6); ctx.fill();
+    if (hi) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.stroke(); }
+    ctx.fillStyle = hi ? '#111' : '#ffe066';
+    ctx.font = `bold ${c.block ? 8.5 : 11}px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif`;
+    ctx.fillText(c.arrow, cx + cw / 2, cy + 10);
+    ctx.fillStyle = hi ? '#111' : 'rgba(240,245,240,0.9)';
+    ctx.font = 'bold 8px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+    ctx.fillText(c.label, cx + cw / 2, cy + 22.5);
+  }
+  ctx.font = '9px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+  ctx.fillStyle = 'rgba(220,235,225,0.62)';
+  ctx.fillText('Combine arrows or click field', r.x + r.w / 2, r.y + r.h - 7.5);
+  ctx.restore();
+  ctx.textBaseline = 'alphabetic';
+}
+
+function drawAimLabel(x, y, label, bright = true) {
+  if (!label) return;
+  ctx.save();
+  ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+  const tw = ctx.measureText(label).width;
+  const pw = tw + 14, ph = 20;
+  const lx = Math.max(safe.left + 8, Math.min(W - safe.right - pw - 8, x - pw / 2));
+  const ly = Math.max(safe.top + 8, Math.min(H - safe.bottom - ph - 8, y - ph / 2));
+  ctx.fillStyle = bright ? 'rgba(10, 18, 13, 0.84)' : 'rgba(10, 18, 13, 0.62)';
+  roundRect(lx, ly, pw, ph, 10); ctx.fill();
+  ctx.strokeStyle = bright ? '#ffe066' : 'rgba(255,224,102,0.5)'; ctx.lineWidth = 1.2; ctx.stroke();
+  ctx.fillStyle = bright ? '#ffe066' : '#f4f1de';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(label, lx + pw / 2, ly + ph / 2 + 0.5);
+  ctx.restore();
+  ctx.textBaseline = 'alphabetic';
+}
+
 function drawHUD() {
   if (state === 'menu') return;
   drawShotPad();
-  // aim help on batsman (landscape only; portrait uses clean bottom Shot Pad!)
+  let hoverOpt = null;
+  const overTopUI = mouse.active && (inRect(mouse.x, mouse.y, UI.help) || inRect(mouse.x, mouse.y, UI.hint) || inRect(mouse.x, mouse.y, UI.pause));
+  // aim help & live mouse hover preview on batsman (landscape only; portrait uses clean bottom Shot Pad!)
   if (!isPortrait && cam === KEEPER_CAM && state === 'play' && phase !== 'dead' && phase !== 'appeal' && phase !== 'headhit') {
     const b = batsmanScreen();
-    ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 2; ctx.setLineDash([5, 5]);
+    if (mouse.active && !overTopUI && !paused && !showHelp && !swing) {
+      hoverOpt = compassOptAt(mouse.x, mouse.y) || aimFromPoint(mouse.x, mouse.y);
+    }
+    ctx.strokeStyle = (hoverOpt && hoverOpt.block) ? 'rgba(255,224,102,0.65)' : 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = (hoverOpt && hoverOpt.block) ? 2.5 : 2;
+    ctx.setLineDash([5, 5]);
     ctx.beginPath(); ctx.arc(b.x, b.y, BLOCK_R, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+    if (hoverOpt && !(aimFx && aimFx.t > 0)) {
+      ctx.save();
+      if (hoverOpt.block) {
+        drawAimLabel(b.x, b.y + BLOCK_R + 15, 'BLOCK', false);
+      } else {
+        const ex = b.x + Math.sin(hoverOpt.ang) * 86, ey = b.y - Math.cos(hoverOpt.ang) * 86;
+        ctx.strokeStyle = 'rgba(255,224,102,0.48)'; ctx.lineWidth = 3;
+        seg(b, { x: ex, y: ey });
+        const a = Math.atan2(ey - b.y, ex - b.x);
+        ctx.beginPath(); ctx.moveTo(ex, ey);
+        ctx.lineTo(ex - 11 * Math.cos(a - 0.4), ey - 11 * Math.sin(a - 0.4));
+        ctx.lineTo(ex - 11 * Math.cos(a + 0.4), ey - 11 * Math.sin(a + 0.4));
+        ctx.closePath(); ctx.fillStyle = 'rgba(255,224,102,0.68)'; ctx.fill();
+        drawAimLabel(b.x + Math.sin(hoverOpt.ang) * 112, b.y - Math.cos(hoverOpt.ang) * 112, previewShotLabel(hoverOpt), false);
+      }
+      ctx.restore();
+    }
   }
   if (!isPortrait && aimFx && aimFx.t > 0 && cam === KEEPER_CAM) {
     const b = batsmanScreen(); ctx.globalAlpha = Math.min(1, aimFx.t / 200);
     ctx.strokeStyle = '#ffe066'; ctx.lineWidth = 4;
-    if (aimFx.block) { ctx.beginPath(); ctx.arc(b.x, b.y, BLOCK_R, 0, Math.PI * 2); ctx.stroke(); }
-    else {
+    if (aimFx.block) {
+      ctx.beginPath(); ctx.arc(b.x, b.y, BLOCK_R, 0, Math.PI * 2); ctx.stroke();
+      drawAimLabel(b.x, b.y + BLOCK_R + 15, 'BLOCK', true);
+    } else {
       const ex = b.x + Math.sin(aimFx.ang) * 110, ey = b.y - Math.cos(aimFx.ang) * 110;
       seg(b, { x: ex, y: ey });
       const a = Math.atan2(ey - b.y, ex - b.x);
       ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex - 14 * Math.cos(a - 0.4), ey - 14 * Math.sin(a - 0.4)); ctx.lineTo(ex - 14 * Math.cos(a + 0.4), ey - 14 * Math.sin(a + 0.4)); ctx.closePath(); ctx.fillStyle = '#ffe066'; ctx.fill();
+      drawAimLabel(b.x + Math.sin(aimFx.ang) * 134, b.y - Math.cos(aimFx.ang) * 134, previewShotLabel(aimFx), true);
     }
     ctx.globalAlpha = 1;
   }
+  drawDesktopCompass(hoverOpt);
   drawBubbles();
   particles.forEach(p => { ctx.fillStyle = p.color; ctx.fillRect(p.x, p.y, 4, 4); });
 
@@ -2554,10 +2738,10 @@ function drawHelpModal() {
     ['READ THE BALL', 'Drive full balls, pull short ones at you, cut short ones outside off. Hit across the line and you may edge or sky it.'],
     ['MATCH FORMAT', `${OVERS} overs (swing, spin, express pace under lights!) • ${WICKETS} wickets.`]
   ] : [
-    ['AIM & TIME', 'Tap or click where you want to hit just as the ball arrives (or use Arrow keys / Q / E / Space).'],
-    ['BLOCK & RAMP', 'Tap inside the circle on the batsman to block. Aim straight down on pace for a ramp over the keeper!'],
-    ['READ THE BALL', 'Drive full balls, pull short ones at you, cut short ones outside off. Playing across the line risks an edge or skyer.'],
-    ['MATCH FORMAT', `${OVERS} overs (swing, spin, express pace under lights!) • ${WICKETS} wickets.`]
+    ['ARROW / WASD COMBOS', '↑ Drive • ↑+→ Cover Drive • → Cut • ↓+→ Late Cut • ↓ Ramp • ↓+← Hook / Glance • ← Pull / Flick • ↑+← On Drive / Clip • Space Block.'],
+    ['MOUSE AIM', 'Move your mouse around the batsman to preview any shot, then click as the ball arrives. Click inside the center circle to block.'],
+    ['READ THE BALL', 'Drive full balls, pull/hook short ones at you, cut short ones outside off, and ramp pace over the keeper.'],
+    ['MATCH FORMAT', `${OVERS} overs (swing, spin, express pace under lights!) • ${WICKETS} wickets. H = Hints, P = Pause.`]
   ];
   let cy = y + 72;
   const maxTextW = cardW - 44;
@@ -2636,6 +2820,10 @@ let last = performance.now();
 function loop(now) {
   const dt = Math.min(now - last, 40); last = now;
   if (!paused && !showHelp) {
+    if (keyChord) {
+      keyChord.elapsed += dt;
+      if (keyChord.elapsed >= CHORD_MS) flushKeyChord(false);
+    }
     if (hitStop > 0) hitStop = Math.max(0, hitStop - dt);
     else update(dt);
   }
@@ -2691,20 +2879,22 @@ function handlePointerDown(e) {
     drag = { id: e.pointerId, sx: x, sy: y, t0: performance.now(), swiped: false };
     return;
   }
-  const opt = aimFromPoint(x, y);
-  if (!swing && phase !== 'dead' && phase !== 'hit' && phase !== 'appeal' && phase !== 'headhit') aimFx = { t: 600, ...opt };
+  keyChord = null;
+  const opt = compassOptAt(x, y) || aimFromPoint(x, y);
+  if (canSwingNow()) aimFx = { t: 600, ...opt };
   swingAt(opt);
 }
 
 function handlePointerMove(e) {
-  if (!drag || e.pointerId !== drag.id || drag.swiped) return;
   const { x, y } = toLogical(e.clientX, e.clientY);
+  if (e.pointerType === 'mouse') { mouse.x = x; mouse.y = y; mouse.active = true; }
+  if (!drag || e.pointerId !== drag.id || drag.swiped) return;
   if (!ball.active) { drag.sx = x; drag.sy = y; return; } // let thumb settle during run-up
   const dx = x - drag.sx, dy = y - drag.sy;
   if (Math.hypot(dx, dy) >= 22) {
     drag.swiped = true;
     const opt = { ang: Math.atan2(dx, -dy) };
-    if (!swing && phase !== 'dead' && phase !== 'hit' && phase !== 'appeal' && phase !== 'headhit') aimFx = { t: 600, ...opt };
+    if (canSwingNow()) aimFx = { t: 600, ...opt };
     swingAt(opt);
   }
 }
@@ -2716,7 +2906,7 @@ function handlePointerUp(e) {
   // Quick tap during run-up = practice swing; release after ball released = block
   const { x, y } = toLogical(e.clientX, e.clientY);
   const opt = ball.active ? { block: true } : aimFromPoint(x, y);
-  if (!swing && phase !== 'dead' && phase !== 'hit' && phase !== 'appeal' && phase !== 'headhit') aimFx = { t: 500, ...opt };
+  if (canSwingNow()) aimFx = { t: 500, ...opt };
   swingAt(opt);
 }
 
@@ -2724,21 +2914,92 @@ document.addEventListener('pointerdown', handlePointerDown, { passive: false });
 document.addEventListener('pointermove', handlePointerMove, { passive: false });
 document.addEventListener('pointerup', handlePointerUp, { passive: false });
 document.addEventListener('pointercancel', () => { drag = null; });
+document.addEventListener('pointerleave', () => { mouse.active = false; });
 ['touchstart', 'touchmove', 'touchend', 'gesturestart', 'dblclick', 'contextmenu'].forEach(ev =>
   document.addEventListener(ev, e => e.preventDefault(), { passive: false }));
 
+function canSwingNow() {
+  return state === 'play' && !paused && !showHelp && cam === KEEPER_CAM &&
+    !swing && phase !== 'hit' && phase !== 'dead' && phase !== 'appeal' && phase !== 'headhit';
+}
+function heldDirVec() {
+  let dx = 0, dy = 0;
+  for (const code of heldDirs) {
+    const d = KEY_DIR[code];
+    if (d) { dx += d[0]; dy += d[1]; }
+  }
+  return [Math.sign(dx), Math.sign(dy)];
+}
+function triggerAimAndSwing(opt) {
+  if (canSwingNow()) aimFx = { t: 650, ...opt };
+  swingAt(opt);
+}
+function flushKeyChord(useCurrentZ = false) {
+  if (!keyChord) return;
+  const ch = keyChord;
+  keyChord = null;
+  if (!canSwingNow()) return;
+  const ang = COMBO_ANG[`${ch.dx},${ch.dy}`];
+  if (ang == null) return;
+  let effZ = null;
+  if (ball.active && ch.z0 != null) {
+    effZ = useCurrentZ
+      ? (Math.abs(TIMING_Z - ball.z) < Math.abs(TIMING_Z - ch.z0) ? ball.z : ch.z0)
+      : ch.z0;
+  }
+  triggerAimAndSwing({ ang, effZ });
+}
+
 addEventListener('keydown', e => {
-  const map = { ArrowLeft: -1.2, ArrowUp: 0, ArrowRight: 1.3, KeyQ: -2.6, KeyE: 2.6, KeyS: Math.PI };
   if (e.repeat) return;
   if (showHelp && (e.code === 'Escape' || e.code === 'Space' || e.code === 'Enter')) { showHelp = false; return; }
   if (state !== 'play' && (e.code === 'Space' || e.code === 'Enter')) return newInnings();
   if (e.code === 'KeyH') { toggleHints(); return; }
-  if (e.code === 'KeyP' || e.code === 'Escape') { if (state === 'play') paused = !paused; return; }
-  const canAim = !swing && phase !== 'dead' && phase !== 'hit' && phase !== 'appeal' && phase !== 'headhit';
-  if (e.code === 'ArrowDown' || e.code === 'Space') { e.preventDefault(); if (canAim) aimFx = { t: 600, block: true }; swingAt({ block: true }); }
-  else if (e.code in map) { e.preventDefault(); if (canAim) aimFx = { t: 600, ang: map[e.code] }; swingAt({ ang: map[e.code] }); }
+  if (e.code === 'KeyP' || e.code === 'Escape') { if (state === 'play') { paused = !paused; keyChord = null; } return; }
+  if (e.code === 'Space') {
+    e.preventDefault();
+    mouse.active = false;
+    keyChord = null;
+    triggerAimAndSwing({ block: true });
+    return;
+  }
+  if (e.code in KEY_DIR) {
+    e.preventDefault();
+    mouse.active = false;
+    heldDirs.add(e.code);
+    if (!canSwingNow()) return;
+    const [kx, ky] = KEY_DIR[e.code];
+    if (keyChord) {
+      if ((kx !== 0 && keyChord.dx === 0) || (ky !== 0 && keyChord.dy === 0)) {
+        if (kx !== 0) keyChord.dx = kx;
+        if (ky !== 0) keyChord.dy = ky;
+      } else {
+        keyChord.dx = kx; keyChord.dy = ky;
+      }
+      flushKeyChord(true);
+      return;
+    }
+    const [hdx, hdy] = heldDirVec();
+    const dx = kx !== 0 ? kx : hdx;
+    const dy = ky !== 0 ? ky : hdy;
+    if (dx !== 0 && dy !== 0) {
+      const ang = COMBO_ANG[`${dx},${dy}`];
+      if (ang != null) triggerAimAndSwing({ ang });
+    } else {
+      keyChord = { dx: kx, dy: ky, elapsed: 0, z0: ball.active ? ball.z : null };
+    }
+  }
 });
-document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'play') paused = true; });
+addEventListener('keyup', e => {
+  if (e.code in KEY_DIR) heldDirs.delete(e.code);
+});
+addEventListener('blur', () => { heldDirs.clear(); keyChord = null; mouse.active = false; });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    heldDirs.clear(); keyChord = null; mouse.active = false;
+    if (state === 'play') paused = true;
+  }
+});
 
 addEventListener('resize', fit);
 addEventListener('orientationchange', () => setTimeout(fit, 150));
