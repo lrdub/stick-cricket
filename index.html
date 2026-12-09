@@ -150,7 +150,15 @@ function quipScreen(text, sx, sy, dur = 1800, bg = '#fff', fg = '#111') {
   if (bubbles.length > 4) bubbles.shift();
 }
 
-// ===================== Jim Maxwell-style subtle progressive commentary =====================
+// ===================== Jim Maxwell + Cricinfo progressive commentary =====================
+const lastPick = {};
+function pickFresh(key, arr) {
+  if (arr.length <= 1) return arr[0];
+  let idx = Math.floor(Math.random() * arr.length);
+  if (idx === lastPick[key]) idx = (idx + 1) % arr.length;
+  lastPick[key] = idx;
+  return arr[idx];
+}
 function commentate(line, done = true) {
   if (!line) return;
   comm = { text: line, shown: 0, age: 0, done };
@@ -158,19 +166,64 @@ function commentate(line, done = true) {
 function appendCommentary(extra, done = false) {
   if (!extra) return;
   if (!comm.text) { comm = { text: extra.trim(), shown: 0, age: 0, done }; return; }
+  if (/[!?.]$/.test(comm.text) && extra.startsWith('.')) extra = extra.slice(1);
+  if (/[!?]$/.test(comm.text) && extra.startsWith(',')) extra = ' —' + extra.slice(1);
   comm.text += extra;
   if (done) comm.done = true;
 }
 function shotClauseFor(sw, hitAng, kind, b) {
   const shotNm = cricketShotName(sw, hitAng, b);
   const corr = corridorName(hitAng, kind);
-  if (kind === 'edge') return Math.abs(wrap((hitAng || 0) - Math.PI)) < 0.25 ? ' — thin nick off the bat' : ' — thick edge behind square';
-  if (kind === 'skied') return ` — miscued the ${shotNm} high into the air`;
-  if (kind === 'block') return ` — solid ${shotNm}`;
-  if (kind === 'ramp') return ` — cheeky ${shotNm} over the keeper`;
-  if (kind === 'loft') return ` — cleanly struck ${shotNm} ${corr}`;
-  if (kind === 'strong') return ` — crisp ${shotNm} ${corr}`;
-  return ` — ${shotNm} ${corr}`;
+  if (kind === 'edge') {
+    return Math.abs(wrap((hitAng || 0) - Math.PI)) < 0.25
+      ? pickFresh('edge', [' — thin outside nick off the bat', ' — feathers an edge behind', ' — faint snick off the bat'])
+      : pickFresh('edgeW', [' — THICK EDGE flying behind square', ' — flashes hard and gets a healthy edge', ' — slices a thick outside edge behind square']);
+  }
+  if (kind === 'skied') {
+    return pickFresh('sky', [
+      ` — skies the ${shotNm} miles up in the air!`,
+      ` — miscued the ${shotNm}, hanging high in the air`,
+      ` — off the toe of the bat on the ${shotNm}, towering up`,
+      ` — top-edged the ${shotNm}, high into the air!`
+    ]);
+  }
+  if (kind === 'block') {
+    return pickFresh('blk', [
+      ` — solid ${shotNm}, dead bat`,
+      ` — textbook ${shotNm}, Geoffrey Boycott would shed a tear`,
+      ` — watchful ${shotNm}, playing for a draw in a three-over match`,
+      ` — firm ${shotNm}, drops it dead at his feet`
+    ]);
+  }
+  if (kind === 'ramp') {
+    return pickFresh('rmp', [
+      ` — cheeky ${shotNm} scooped over the keeper!`,
+      ` — audacious ${shotNm} — the bowling coach just snapped his clipboard!`,
+      ` — deft ${shotNm} flicked fine over the gloves!`
+    ]);
+  }
+  if (kind === 'loft') {
+    return pickFresh('lft', [
+      ` — CRACKED! Cleanly struck ${shotNm} ${corr}`,
+      ` — launches a booming ${shotNm} ${corr}`,
+      ` — hammers a huge ${shotNm} ${corr}`,
+      ` — gets right underneath the ${shotNm} ${corr}`
+    ]);
+  }
+  if (kind === 'strong') {
+    return pickFresh('str', [
+      ` — CRUNCHED with a crisp ${shotNm} ${corr}`,
+      ` — leans into a glorious ${shotNm} ${corr}`,
+      ` — punches a firm ${shotNm} ${corr}`,
+      ` — threads a sharp ${shotNm} ${corr}`
+    ]);
+  }
+  return pickFresh('ok', [
+    ` — works a ${shotNm} ${corr}`,
+    ` — nudges a ${shotNm} ${corr}`,
+    ` — pushes the ${shotNm} ${corr}`,
+    ` — steers a neat ${shotNm} ${corr}`
+  ]);
 }
 function ensureShotCommentated() {
   if (hb && !hb.shotAdded && hb.shotClause) {
@@ -187,26 +240,38 @@ function posLabel(name) {
 function deliveryDesc(b, bw) {
   if (!b) return 'Delivery';
   const line = b.bouncer && Math.abs(b.endX) < 0.16
-    ? 'straight at the helmet'
-    : b.endX > 0.22 ? 'outside off' : b.endX < -0.18 ? 'on the pads' : 'on the stumps';
+    ? pickFresh('bLine', ['straight at the helmet', 'at the grille', 'right at the badge'])
+    : b.endX > 0.22 ? pickFresh('offL', ['outside off', 'on a fourth-stump line', 'wide of off'])
+    : b.endX < -0.18 ? pickFresh('legL', ['on the pads', 'drifting onto the hips', 'down leg'])
+    : pickFresh('midL', ['on the stumps', 'at middle and off', 'targeting the timbers']);
   if (b.bouncer) {
-    const adj = bw === PACE2 ? pick(['Fiery bouncer', 'Express bouncer']) : pick(['Sharp bouncer', 'Short bouncer']);
+    const adj = bw === PACE2
+      ? pickFresh('bPace2', ['Fiery bouncer', 'Express bumper', 'Vicious short ball'])
+      : pickFresh('bPace1', ['Sharp bouncer', 'Nasty short bouncer', 'Climbing bouncer']);
     return `${adj} ${line}`;
   }
   if (bw && bw.kind === 'spin') {
     const spinType = bw.turn < 0 ? 'off-break' : 'leg-break';
-    const lenAdj = b.len === 'FULL' ? 'Flighted' : b.len === 'SHORT' ? 'Dragged-short' : 'Tossed-up';
+    const lenAdj = b.len === 'FULL' ? pickFresh('spF', ['Flighted', 'Loopy', 'Airy'])
+      : b.len === 'SHORT' ? pickFresh('spS', ['Dragged-short', 'Flat short'])
+      : pickFresh('spG', ['Tossed-up', 'Ripping', 'Classic']);
     return `${lenAdj} ${spinType} ${line}`;
   }
   if (b.swingName) {
-    const lenAdj = b.len === 'FULL' ? 'Full' : b.len === 'SHORT' ? 'Short' : 'Good-length';
+    const lenAdj = b.len === 'FULL' ? pickFresh('swF', ['Full', 'Pitched-up'])
+      : b.len === 'SHORT' ? 'Short'
+      : pickFresh('swG', ['Good-length', 'Nagging', 'Tempting']);
     return `${lenAdj} ${b.swingName} ${line}`;
   }
   if (bw === PACE2) {
-    const lenTxt = b.len === 'FULL' ? 'Full express delivery' : b.len === 'SHORT' ? 'Rapid short ball' : 'Quick good-length ball';
+    const lenTxt = b.len === 'FULL' ? pickFresh('p2F', ['Full express delivery', 'Speared-in full ball'])
+      : b.len === 'SHORT' ? pickFresh('p2S', ['Rapid short ball', 'Hammered-in short ball'])
+      : pickFresh('p2G', ['Skiddy good-length ball', 'Heavy length delivery']);
     return `${lenTxt} ${line}`;
   }
-  const lenTxt = b.len === 'FULL' ? 'Full delivery' : b.len === 'SHORT' ? 'Short ball' : 'Good-length ball';
+  const lenTxt = b.len === 'FULL' ? pickFresh('p1F', ['Full delivery', 'Pitched-up half-volley'])
+    : b.len === 'SHORT' ? pickFresh('p1S', ['Short ball', 'Back-of-a-length delivery'])
+    : pickFresh('p1G', ['Good-length ball', 'Seam-up delivery']);
   return `${lenTxt} ${line}`;
 }
 
@@ -678,8 +743,15 @@ function update(dt) {
       quip(ball.swung ? pick(["Fresh air!", "Timber!!", "Cleaned him up!"]) : pick(["Brilliant leave, mate.", "Left a straight one!"]), 0.35, 1.3, fielders[0].z, 1900);
       const del = deliveryDesc(ball, bowler.bw);
       const line = ball.swung
-        ? `${del} — beaten on the inside edge, clean through the gate, bowled him.`
-        : `${del} — shouldered arms to a straight one, bowled.`;
+        ? del + pickFresh('bwld', [
+            ' — CLEAN BOWLED! Timber! Right through the gate!',
+            ' — BOWLED HIM! Sends the bails cartwheeling!',
+            ' — KNOCKED HIM OVER! Furniture rearranged — timber!'
+          ])
+        : del + pickFresh('bwldL', [
+            ' — BOWLED! Left a straight one! Stumps rattled — dreadful leave!',
+            ' — OH DEAR! Shouldered arms to middle stump and hears the death rattle!'
+          ]);
       return endBall('W', 'BOWLED!', '#f55', ball.swung ? 'Missed a straight one' : 'Left a straight one!', false, line);
     }
     if (ball.z >= fielders[0].z - 0.15) {
@@ -691,10 +763,18 @@ function update(dt) {
       if (!ball.swung && Math.random() < 0.4) quip(pick(["Good carry!", "Nothing doing.", "Right in the mitts!"]), k.x + 0.35, 1.35, k.z, 1300);
       const del = deliveryDesc(ball, bowler.bw);
       const line = ball.swung
-        ? (bowler.bw.kind === 'spin'
-            ? `${del} — beaten in the flight, cleanly collected by the keeper.`
-            : `${del} — play and a miss past the outside edge, through to the keeper.`)
-        : `${del} — safely left alone, good carry through to the keeper.`;
+        ? del + (bowler.bw.kind === 'spin'
+            ? pickFresh('msSp', [' — BEATEN in the flight! Cleanly gathered by the keeper.', ' — turns past the bat! Nearly unscrewed himself into the pitch.'])
+            : pickFresh('msPc', [
+                ' — PLAY AND A MISS! Whizzes past the outside edge to the keeper!',
+                ' — BEATEN! Swung hard enough to cool down the grandstand!',
+                ' — Ripper of a ball, straight past the bat into the keeper\'s mitts.'
+              ]))
+        : del + pickFresh('lft', [
+            ' — wisely left alone, good carry through to the keeper.',
+            ' — shoulders arms, watched safely into the keeper\'s gloves.',
+            ' — lets it go through to the keeper, no need to flirt with that.'
+          ]);
       return endBall(0, ball.swung ? 'Missed it' : 'Left alone', '#aaa', 'Dot ball', false, line);
     }
   }
@@ -767,7 +847,7 @@ function headHit() {
       addBloodPool(-0.24, 0.22, rand(0.46, 0.58), 1900);
       umpire = { pose: 'out', t: 0 };
       quip(pick(["HE'S FALLEN ON HIS STUMPS!", "HIT WICKET! CALL THE MEDIC!", "OUT & KNOCKED OUT!"]), 1.05, 1.45, fielders[0].z, 2100, '#ffe8e8', '#700');
-      appendCommentary(', staggers back onto his own stumps — hit wicket.', true);
+      appendCommentary('! NASTY BLOW — staggers back onto his own stumps, HIT WICKET!', true);
       endBall('W', 'HIT WICKET!', '#f55', 'Hit in the head & fell onto the stumps!', false);
     });
   } else {
@@ -776,7 +856,7 @@ function headHit() {
       addBloodPool(-0.66, -0.80, rand(0.48, 0.62), 2000);
       umpire = { pose: 'medic', t: 0 };
       quip(pick(["GET THE PHYSIO!", "STRETCHER ON THE PITCH!", "HE'S SEEING STARS!"]), 1.05, 1.45, fielders[0].z, 2100, '#fff4d6', '#720');
-      appendCommentary(", the physio is out and he'll have to retire hurt.", true);
+      appendCommentary("! SCONED — drops to the turf with blood on the pitch, physio sprinting out with the magic sponge — RETIRED HURT!", true);
       endBall('RH', 'RETIRED HURT!', '#ff8844', 'Hit in the head • Concussion sub in', false);
     });
   }
@@ -860,12 +940,18 @@ function lbw() {
       umpire = { pose: 'notout', t: 0 };
       bowlerEmote = { type: 'grumpy', t: 0 };
       quip(pick(["Close one!", "That was miles high!"]), 0.35, 1.35, fielders[0].z, 1400);
-      appendCommentary(`, not out; ${why.toLowerCase()}.`, true);
+      appendCommentary(pickFresh('lbwNo', [
+        ` — NOT OUT! ${why} — survives a huge shout!`,
+        ` — umpire shakes his head, NOT OUT! ${why}.`
+      ]), true);
       endBall(0, 'NOT OUT', '#9f9', why, false);
     } else {
       umpire = { pose: 'out', t: 0 };
       triggerShake(6, 220); buzz([40, 30, 60]);
-      appendCommentary(', up goes the finger — plumb LBW.', true);
+      appendCommentary(pickFresh('lbwOut', [
+        ' — UP GOES THE FINGER! Plumb in front, stone-dead LBW!',
+        ' — OUT! Trapped right in front of middle, plumb LBW!'
+      ]), true);
       endBall('W', 'LBW! OUT', '#f55', 'Plumb, hitting the stumps', false);
     }
   });
@@ -966,10 +1052,24 @@ function updateHit(dt) {
       }
       ensureShotCommentated();
       const tail = hb.dropNote
-        ? ', and it races away for four.'
+        ? pickFresh('drp4', [
+            ' Rubbing salt in the wound — it skids away for FOUR!',
+            ' And it still races across the rope for FOUR!',
+            ' Trickles past the dive and away for FOUR!'
+          ])
         : six
-          ? pick([', all the way for six.', ', into the stands for six.'])
-          : pick([', racing across the turf for four.', ', away to the boundary for four.']);
+          ? pickFresh('six', [
+              ' — HUGE! All the way into the stands for SIX — mind your meat pies!',
+              ' — sailing high over the rope for SIX!',
+              ' — goodbye! Into the second tier for SIX — someone just spilled a $14 beer!',
+              ' — monstrous strike, clears the boundary easily for SIX!'
+            ])
+          : pickFresh('four', [
+              ' — screaming across the outfield for FOUR!',
+              ' — pure timing, nobody\'s stopping that! FOUR!',
+              ' — whistles across the turf and crashes into the rope for FOUR!',
+              ' — exquisite placement, FOUR before the fielder even moves!'
+            ]);
       appendCommentary(tail, true);
       return endBall(six ? 6 : 4, six ? 'SIX!' : 'FOUR!', six ? '#ff0' : '#0ff', describe(), true);
     }
@@ -1003,12 +1103,30 @@ function updateHit(dt) {
         ensureShotCommentated();
         const fn = posLabel(f.name);
         let tail;
-        if (screamer) tail = `, and ${fn} takes a remarkable diving catch!`;
-        else if (isBehind) tail = ', caught behind cleanly by the keeper.';
-        else if (c.type === 'low') tail = `, ${fn} scoops it inches off the turf.`;
-        else if (c.type === 'leap') tail = `, and ${fn} leaps well to reel it in.`;
-        else if (f.close) tail = `, sharp close-in catch by ${fn}.`;
-        else tail = `, simple catch for ${fn}.`;
+        if (screamer) tail = pickFresh('cDiv', [
+          `. WHAT A SCREAMER! ${cap(fn)} flies full-length to pluck it out of thin air!`,
+          `. BLINDER! ${cap(fn)} launches sideways — an astonishing diving catch!`,
+          `. UNBELIEVABLE! Catch of the summer from ${fn} at full stretch!`
+        ]);
+        else if (isBehind) tail = pickFresh('cBeh', [
+          '. EDGED AND TAKEN! Clean catch behind the stumps by the keeper!',
+          '. CAUGHT BEHIND! Snapped up smartly in the gloves!',
+          '. GOT HIM! Feathered through to the keeper — no doubt about that!'
+        ]);
+        else if (c.type === 'low') tail = pickFresh('cLow', [
+          `. TAKEN! ${cap(fn)} dives forward and scoops it millimetres off the turf!`,
+          `. Sharp low grab! ${cap(fn)} gets his fingers right underneath it!`
+        ]);
+        else if (c.type === 'leap') tail = `. TAKEN! ${cap(fn)} springs high and reels it in overhead!`;
+        else if (f.close) tail = pickFresh('cCls', [
+          `. GONE! Snapped up in a flash at ${fn} — lightning reflexes!`,
+          `. CAUGHT! Straight into the waiting hands at ${fn}!`
+        ]);
+        else tail = pickFresh('cOut', [
+          `. GONE! ${cap(fn)} settles under it and makes no mistake!`,
+          `. OUT! Safely pouched in the deep by ${fn}.`,
+          `. CAUGHT! Swallowed calmly by ${fn} without a fuss.`
+        ]);
         appendCommentary(tail, true);
         return endBall('W', title, '#f55', sub, true);
       }
@@ -1021,15 +1139,33 @@ function updateHit(dt) {
         if (hp) { burst(hp.x, hp.y, '#ff5a26', 16, 0.0006); burst(hp.x, hp.y, '#ffe066', 10, 0.0005); }
       }
       const parry = c.reachFrac > 0.62 && c.spd > 0.017;
+      const tough = c.type === 'dive' || c.type === 'leap' || c.spd > 0.023;
       const fn = posLabel(f.name);
       hb.dropNote = { fielder: fn, spiked, parry };
       ensureShotCommentated();
-      appendCommentary(
-        spiked ? `, ${fn} spikes his fingers shaking the hand out`
-          : parry ? `, parried off ${fn}'s fingertips`
-          : `, put down by ${fn}`,
-        false
-      );
+      const dropClause = spiked
+        ? pickFresh('dSpk', [
+            `. OUCH! DROPPED by ${fn} — spikes his fingers and dances like he's stood on Lego!`,
+            `. STINGER! Put down by ${fn} — shaking the hand like a wet terrier, needs an ice pack!`,
+            `. DROPPED! ${fn} jams his fingertips badly — waving it in agony, bring out the magic spray!`
+          ])
+        : parry
+          ? pickFresh('dPar', [
+              `. DROPPED by ${fn} at full stretch! That was a tough one though — just brushed the fingertips!`,
+              `. SO CLOSE! Full-length dive from ${fn}, parried off the fingertips!`,
+              `. HALF-CHANCE! ${fn} flings himself sideways, deflecting it off the fingertips!`
+            ])
+          : tough
+            ? pickFresh('dTgh', [
+                `. DROPPED in the field by ${fn}! That was a tough chance though!`,
+                `. PUT DOWN by ${fn} — travelled like a tracer bullet, hard to hold!`
+              ])
+            : pickFresh('dStd', [
+                `. DROPPED by ${fn}! Like trying to catch a wet bar of soap!`,
+                `. SHELLED by ${fn}! Don't look at the bowler — just stare at your boots!`,
+                `. Grassed by ${fn}! Burst right through the hands — a massive let-off!`
+              ]);
+      appendCommentary(dropClause, false);
       if (parry) {
         if (spiked) {
           say('SPIKED HIS FINGERS!', '#ff7043', f.name + ' jams his fingers & shakes it off!', 1600);
@@ -1106,12 +1242,31 @@ function fieldBall(f) {
     const fn = posLabel(f.name);
     const rTxt = r === 0 ? 'no run' : r === 1 ? 'one run' : r === 2 ? 'two runs' : 'three runs';
     if (hb.dropNote) {
-      const cleanTxt = fn === hb.dropNote.fielder ? `recovers for ${rTxt}` : `${fn} tidies up for ${rTxt}`;
-      appendCommentary(`; ${cleanTxt}.`, true);
+      const cleanTxt = fn === hb.dropNote.fielder
+        ? pickFresh('recS', [` ${cap(fn)} scrambles back up to keep them to ${rTxt}.`, ` ${cap(fn)} recovers quickly — ${rTxt}.`])
+        : pickFresh('recT', [` ${cap(fn)} swoops in on the backup — ${rTxt}.`, ` ${cap(fn)} sprints across to mop up for ${rTxt}.`, ` ${cap(fn)} covers well behind the drop, ${rTxt}.`]);
+      appendCommentary(cleanTxt, true);
     } else if (r === 0) {
-      appendCommentary(hb.kind === 'block' ? `, ${fn} keeps an eye on it, no run.` : `, tidy stop by ${fn}, no run.`, true);
+      appendCommentary(hb.kind === 'block'
+        ? pickFresh('fBlk', [`, ${fn} watches it roll dead — no run.`, `, ${fn} swoops in quickly — dot ball.`, `, dies on the pitch, ${fn} collects — no run.`])
+        : pickFresh('fDot', [`, cut off sharply by ${fn} — no run.`, `, straight to ${fn}, brisk stop — dot ball.`, `, ${fn} slides across to deny the single.`, `, smothered cleanly at ${fn} — nothing doing.`, `, fielded smartly by ${fn}, fires it straight back.`]),
+        true);
+    } else if (r === 1) {
+      appendCommentary(pickFresh('f1', [
+        `, ${fn} swoops in and fires a flat return — quick single.`,
+        `, chased down by ${fn} to keep them to one.`,
+        `, ${fn} cuts it off on the circle — easy single.`,
+        `, scampers through for one as ${fn} gathers and throws.`,
+        `, ${fn} sprints across to cut it off — just the single.`
+      ]), true);
     } else {
-      appendCommentary(`, ${fn} tidies up to keep them to ${rTxt}.`, true);
+      appendCommentary(pickFresh('f23', [
+        `, ${fn} gives chase into the deep — ${rTxt} well run.`,
+        `, long chase for ${fn}, strong throw back in — ${rTxt}.`,
+        `, hares after it from ${fn} and reels it in — ${rTxt} taken.`,
+        `, pushed hard between the wickets while ${fn} tracks it down — ${rTxt}.`,
+        `, ${fn} cuts it off short of the rope — ${rTxt} added.`
+      ]), true);
     }
   }
 }
@@ -1167,9 +1322,17 @@ function endBall(result, label, color, sub, keepCam, commLine) {
   thisOver.push(result); lastResult = result;
   const overDone = balls % 6 === 0;
   const inningsDone = wickets >= WICKETS || balls >= OVERS * 6;
-  let suffix = milestoneNote;
+  const duckNote = (result === 'W' && score === 0)
+    ? pickFresh('dck', [' Out for a duck — back in the shed before the kettle boils.', ' Out for a duck — didn\'t trouble the scorers!'])
+    : '';
+  let suffix = duckNote + milestoneNote;
   if (inningsDone) suffix += ` That's the innings — ${score} for ${wickets}.`;
-  else if (overDone) suffix += ` End of over ${balls / 6}: ${score} for ${wickets}.`;
+  else if (overDone) {
+    const overRuns = thisOver.reduce((s, x) => s + (typeof x === 'number' ? x : 0), 0);
+    const flavour = overRuns >= 20 ? ' — the bowler may need a quiet lie-down.'
+      : (overRuns <= 2 && wickets > 0) ? ' — not quite the start the brochure promised.' : '.';
+    suffix += ` End of over ${balls / 6}: ${score} for ${wickets}${flavour}`;
+  }
   if (commLine) {
     commentate(commLine + suffix, true);
   } else if (suffix) {
