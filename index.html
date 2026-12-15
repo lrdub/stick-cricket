@@ -137,6 +137,18 @@ function setSky(tx, tz) { const D = SKY_D; sky.x = tx; sky.y = D * Math.sin(sky.
 // ===================== state =====================
 let hints = localStorage.getItem('stickHints') === '1', hint = null;
 let haptics = localStorage.getItem('stickHaptics') !== '0';
+// Chase mode: a random target for 3 overs / 3 wickets. Tuned from headless bot innings (600 each, classic mode):
+// a 28..48 target is won ~37% of the time by an average-timing bot and ~83% by a good one.
+const CHASE_MIN = 28, CHASE_MAX = 48;
+let mode = 'classic', target = 0;
+const chasing = () => mode === 'chase';
+function chaseResult() {
+  const left = OVERS * 6 - balls;
+  if (score >= target) return { res: 'won', title: 'YOU WON!', color: '#7f7', text: `Won by ${WICKETS - wickets} wicket${WICKETS - wickets === 1 ? '' : 's'}` + (left ? ` with ${left} ball${left === 1 ? '' : 's'} to spare` : ' off the last ball') };
+  if (score === target - 1) return { res: 'tied', title: 'MATCH TIED', color: '#ffe066', text: 'Scores level, nobody wins' };
+  const by = target - 1 - score;
+  return { res: 'lost', title: 'YOU LOST', color: '#f77', text: `Lost by ${by} run${by === 1 ? '' : 's'}` };
+}
 let overAt = 0; // when the innings-over screen appeared (Space/Enter ignored briefly)
 let state = 'menu', paused = false, showHelp = false, best = +(localStorage.getItem('stickBest') || 0);
 let score = 0, wickets = 0, balls = 0, thisOver = [], bowlerOf = [], bowler, ball, swing, hb, fielders, runners, phase, phaseT, timers = [];
@@ -303,7 +315,7 @@ function voiceSay(raw, newLine, urgent, result = false) {
   }
   const last = voiceQ[voiceQ.length - 1];
   // merge consecutive not-yet-spoken chunks of the same line into one utterance (smoother prosody)
-  const final = result || /That's the innings/.test(raw); // never drop a ball's result or the closing summary
+  const final = result || /That's the (innings|match)/.test(raw); // never drop a ball's result or the closing summary
   if (last && last.line === voiceLineId) { last.raw += raw; last.at = performance.now(); last.urgent = last.urgent || urgent; last.final = last.final || final; }
   else voiceQ.push({ raw, line: voiceLineId, urgent, final, at: performance.now() });
   voicePump();
@@ -488,7 +500,7 @@ const CLOUDS = Array.from({ length: 6 }, (_, i) => ({
 
 // ===================== UI hit rects =====================
 const BLOCK_R = 42;
-const UI = { pause: {}, hint: {}, help: {}, playBtn: {}, helpBtn: {}, hintBtn: {}, hapBtn: {}, voiceBtn: {}, voice: {}, closeHelp: {},
+const UI = { pause: {}, hint: {}, help: {}, playBtn: {}, helpBtn: {}, hintBtn: {}, hapBtn: {}, voiceBtn: {}, voice: {}, closeHelp: {}, chaseBtn: {},
   againBtn: {}, menuBtn: {}, oHelpBtn: {}, oHintBtn: {}, ov: {} };
 function padGeom() {
   const r = Math.min(94, W * 0.205);
@@ -505,8 +517,9 @@ function updateUI() {
   const btnW = isPortrait ? Math.min(280, W - 80) : 260;
   const cx = W / 2;
   const playY = isPortrait ? Math.round(H * 0.56) : Math.round(H * 0.55);
-  UI.playBtn = { x: cx - btnW / 2, y: playY, w: btnW, h: 60 };
   const pillW = Math.round((btnW - 12) / 2);
+  UI.playBtn = { x: cx - btnW / 2, y: playY, w: pillW, h: 60 };
+  UI.chaseBtn = { x: cx + 6, y: playY, w: pillW, h: 60 };
   UI.helpBtn = { x: cx - btnW / 2, y: playY + 76, w: pillW, h: 44 };
   UI.hintBtn = { x: cx + 6, y: playY + 76, w: pillW, h: 44 };
   UI.hapBtn = { x: cx - 95, y: playY + 132, w: 190, h: 36 };
@@ -571,7 +584,9 @@ function nextBatter() {
 }
 function batTrait() { return TRAITS[batter ? batter.b.trait : 'allrounder']; }
 
-function newInnings() {
+function newInnings(m) {
+  if (m) mode = m;
+  target = chasing() ? CHASE_MIN + Math.floor(Math.random() * (CHASE_MAX - CHASE_MIN + 1)) : 0;
   score = 0; wickets = 0; balls = 0; thisOver = [];
   bowlerOf = [PACE1, SPINNERS[Math.floor(Math.random() * 2)], PACE2];
   timers = []; particles = []; bubbles = []; msgTimer = 0;
@@ -607,7 +622,7 @@ function newBall() {
   fielders = makeFielders(bw.kind);
   // Announce the bowler & field setting at the start of each over
   if (balls % 6 === 0) {
-    if (over === 0) commentate(`Over 1: ${bw.name} to open with medium-fast swing — two slips and a gully waiting, cover and point on the off side.`);
+    if (over === 0) commentate(`Over 1: ${chasing() ? `${target} needed off ${OVERS * 6} balls, ` : ''}${bw.name} to open with medium-fast swing — two slips and a gully waiting, cover and point on the off side.`);
     else if (over === 1) commentate(`Over 2: ${bw.name} into the attack with ${bw.type.toLowerCase()} — silly point and short leg crowding the bat, keeper standing up.`);
     else commentate(`Over 3 under lights: ${bw.name} steaming in with express pace — two slips, gully, and fine leg back for the hook.`);
   }
@@ -1564,13 +1579,20 @@ function endBall(result, label, color, sub, keepCam, commLine) {
   }
   thisOver.push(result); lastResult = result;
   const overDone = balls % 6 === 0;
-  const inningsDone = wickets >= WICKETS || balls >= OVERS * 6;
+  const inningsDone = (chasing() && score >= target) || wickets >= WICKETS || balls >= OVERS * 6;
   const duckNote = (result === 'W' && batter.runs === 0)
     ? pickFresh('dck', [' Out for a duck — back in the shed before the kettle boils.', ' Out for a duck — didn\'t trouble the scorers!'])
     : '';
   let suffix = duckNote + milestoneNote;
-  if (inningsDone) suffix += ` That's the innings — ${score} for ${wickets}.`;
-  else if (overDone) {
+  if (inningsDone && chasing()) {
+    const cr = chaseResult(), left = OVERS * 6 - balls;
+    suffix += cr.res === 'won' ? ` That's the match — ${target} chased down${left ? ` with ${left} ball${left === 1 ? '' : 's'} to spare` : ' off the very last ball'}!`
+      : cr.res === 'tied' ? ` That's the match — scores level at ${score}, a tie!`
+      : ` That's the match — ${score} for ${wickets}, ${target - 1 - score} run${target - 1 - score === 1 ? '' : 's'} short.`;
+  } else if (inningsDone) suffix += ` That's the innings — ${score} for ${wickets}.`;
+  else if (overDone && chasing()) {
+    suffix += ` End of over ${balls / 6}: ${score} for ${wickets}, needing ${target - score} off ${OVERS * 6 - balls}.`;
+  } else if (overDone) {
     const overRuns = thisOver.reduce((s, x) => s + (typeof x === 'number' ? x : 0), 0);
     const flavour = overRuns >= 20 ? ' — the bowler may need a quiet lie-down.'
       : (overRuns <= 2 && wickets > 0) ? ' — not quite the start the brochure promised.' : '.';
@@ -1590,7 +1612,7 @@ function endBall(result, label, color, sub, keepCam, commLine) {
     if (inningsDone) {
       state = 'over'; overAt = performance.now();
       if (!batter.how) batter.how = 'not out';
-      if (score > best) { best = score; localStorage.setItem('stickBest', best); }
+      if (!chasing() && score > best) { best = score; localStorage.setItem('stickBest', best); }
     } else {
       if (result === 'W' || result === 'RH') nextBatter(); // retirements bring in a new batter but are not wickets
       newBall();
@@ -2846,7 +2868,12 @@ function drawHUD() {
   text(`${score}/${wickets}`, sbX + 12, sbY + 32, isPortrait ? 24 : 28, '#fff', 'left', false);
   ctx.font = `${isPortrait ? 13 : 15}px Arial`; ctx.fillStyle = '#fff'; ctx.textAlign = 'left';
   const col2 = sbX + (isPortrait ? 82 : 108);
-  ctx.fillText(`Ov ${Math.floor(balls / 6)}.${balls % 6}/${OVERS} • Best ${best}`, col2, sbY + 23, sbW - (col2 - sbX) - 8);
+  const ovTxt = `Ov ${Math.floor(balls / 6)}.${balls % 6}/${OVERS}`;
+  if (chasing()) {
+    const need = target - score;
+    ctx.fillStyle = need <= 0 ? '#7f7' : '#ffd27a';
+    ctx.fillText(need <= 0 ? `${ovTxt} • Target ${target} reached!` : `${ovTxt} • Need ${need} off ${OVERS * 6 - balls}`, col2, sbY + 23, sbW - (col2 - sbX) - 8);
+  } else ctx.fillText(`${ovTxt} • Best ${best}`, col2, sbY + 23, sbW - (col2 - sbX) - 8);
   const bw = bowler && bowler.bw;
   if (bw) { ctx.fillStyle = '#ffe066'; ctx.fillText(`${bw.name} (${bw.type.toLowerCase()})`, col2, sbY + 42, sbW - (col2 - sbX) - 8); }
   if (batter) {
@@ -2969,6 +2996,16 @@ function drawButton(r, label, bg, fg = '#fff', size = 20) {
   ctx.textBaseline = 'alphabetic';
 }
 
+function drawModeButton(r, label, sub, bg) {
+  ctx.fillStyle = bg; roundRect(r.x, r.y, r.w, r.h, 12); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+  ctx.font = 'bold 23px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+  ctx.fillText(label, r.x + r.w / 2, r.y + 30);
+  ctx.font = '12px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif'; ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.fillText(sub, r.x + r.w / 2, r.y + 48, r.w - 10);
+}
+
 function drawHelpModal() {
   const { cardW, cardH } = UI.closeHelp;
   const cx = W / 2, x = cx - cardW / 2, y = (H - cardH) / 2;
@@ -2980,12 +3017,12 @@ function drawHelpModal() {
     ['AIM & TIME', 'Tap a direction on the bottom Shot Pad (or swipe anywhere) right as the ball reaches the bat.'],
     ['BLOCK & RAMP', 'Tap the center circle to block. Aim straight down on pace deliveries for a cheeky ramp over the keeper!'],
     ['READ THE BALL', 'Drive full balls, pull short ones at you, cut short ones outside off. Hit across the line and you may edge or sky it.'],
-    ['MATCH FORMAT', `${OVERS} overs (swing, spin, express pace under lights!) • ${WICKETS} wickets.`]
+    ['MATCH FORMAT', `${OVERS} overs (swing, spin, express pace under lights!) • ${WICKETS} wickets. CHASE mode: reach a random target before the overs or wickets run out.`]
   ] : [
     ['ARROW / WASD COMBOS', '↑ Drive • ↑+→ Cover Drive • → Cut • ↓+→ Late Cut • ↓ Ramp • ↓+← Hook / Glance • ← Pull / Flick • ↑+← On Drive / Clip • Space Block.'],
     ['MOUSE AIM', 'Move your mouse around the batsman to preview any shot, then click as the ball arrives. Click inside the center circle to block.'],
     ['READ THE BALL', 'Drive full balls, pull/hook short ones at you, cut short ones outside off, and ramp pace over the keeper.'],
-    ['MATCH FORMAT', `${OVERS} overs (swing, spin, express pace under lights!) • ${WICKETS} wickets. H = Hints, V = Voice, P = Pause.`]
+    ['MATCH FORMAT', `${OVERS} overs (swing, spin, express pace under lights!) • ${WICKETS} wickets. CHASE (C on the menu): reach a random target. H = Hints, V = Voice, P = Pause.`]
   ];
   let cy = y + 72;
   const maxTextW = cardW - 44;
@@ -3023,7 +3060,8 @@ function drawOverlay() {
     const bw = 170;
     ctx.fillStyle = 'rgba(255,255,255,0.12)'; roundRect(W / 2 - bw / 2, ty + 54, bw, 34, 17); ctx.fill();
     text(`BEST SCORE: ${best}`, W / 2, ty + 76, 15, '#fff', 'center', false);
-    drawButton(UI.playBtn, 'PLAY', '#2e9b4b', '#fff', 26);
+    drawModeButton(UI.playBtn, 'PLAY', 'Score all you can', '#2e9b4b');
+    drawModeButton(UI.chaseBtn, 'CHASE', 'Beat a target', '#b8641e');
     drawButton(UI.helpBtn, '? HOW TO PLAY', 'rgba(255,255,255,0.15)', '#fff', 14);
     drawButton(UI.hintBtn, hints ? 'HINTS: ON' : 'HINTS: OFF', hints ? '#e0b800' : 'rgba(255,255,255,0.15)', hints ? '#111' : '#fff', 14);
     if ('vibrate' in navigator) {
@@ -3038,9 +3076,15 @@ function drawOverlay() {
 function drawInningsOver() {
   const ov = UI.ov;
   ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(0, 0, W, H); // a touch darker than other overlays
-  text('INNINGS OVER', W / 2, ov.titleY, isPortrait ? 34 : 38);
-  const bestTxt = score >= best && score > 0 ? '🏆 New best score!' : `Best: ${best}`;
-  text(`${score}/${wickets} off ${balls} balls • ${bestTxt}`, W / 2, ov.subY, isPortrait ? 17 : 20, '#ffe066', 'center', true, W - 30);
+  if (chasing()) {
+    const cr = chaseResult();
+    text(cr.title, W / 2, ov.titleY, isPortrait ? 34 : 38, cr.color);
+    text(`${cr.text} • ${score}/${wickets} chasing ${target}`, W / 2, ov.subY, isPortrait ? 16 : 20, '#ffe066', 'center', true, W - 30);
+  } else {
+    text('INNINGS OVER', W / 2, ov.titleY, isPortrait ? 34 : 38);
+    const bestTxt = score >= best && score > 0 ? '🏆 New best score!' : `Best: ${best}`;
+    text(`${score}/${wickets} off ${balls} balls • ${bestTxt}`, W / 2, ov.subY, isPortrait ? 17 : 20, '#ffe066', 'center', true, W - 30);
+  }
   drawScorecard(ov.card);
   drawButton(UI.againBtn, 'PLAY AGAIN', '#2e9b4b', '#fff', isPortrait ? 22 : 21);
   drawButton(UI.menuBtn, 'MENU', 'rgba(255,255,255,0.15)', '#fff', 14);
@@ -3147,7 +3191,7 @@ function handlePointerDown(e) {
     return;
   }
   if (state === 'over') {
-    if (inRect(x, y, UI.againBtn, 10)) { buzz([15]); newInnings(); return; }
+    if (inRect(x, y, UI.againBtn, 10)) { buzz([15]); newInnings(mode); return; }
     if (inRect(x, y, UI.menuBtn)) { buzz([8]); state = 'menu'; return; }
     if (inRect(x, y, UI.oHelpBtn)) { showHelp = true; buzz([8]); return; }
     if (inRect(x, y, UI.oHintBtn)) { toggleHints(); return; }
@@ -3158,7 +3202,8 @@ function handlePointerDown(e) {
     if (inRect(x, y, UI.hintBtn)) { toggleHints(); return; }
     if ('vibrate' in navigator && inRect(x, y, UI.hapBtn)) { toggleHaptics(); return; }
     if (TTS && inRect(x, y, UI.voiceBtn)) { toggleVoice(); return; }
-    if (inRect(x, y, UI.playBtn, 14)) { buzz([15]); newInnings(); return; }
+    if (inRect(x, y, UI.playBtn, 6)) { buzz([15]); newInnings('classic'); return; }
+    if (inRect(x, y, UI.chaseBtn, 6)) { buzz([15]); newInnings('chase'); return; }
     return;
   }
   if (inRect(x, y, UI.help)) { showHelp = true; buzz([8]); return; }
@@ -3248,6 +3293,7 @@ addEventListener('keydown', e => {
   if (e.repeat) return;
   unlockVoice();
   if (e.code === 'KeyV') { toggleVoice(); return; }
+  if (state === 'menu' && e.code === 'KeyC' && !showHelp) return newInnings('chase');
   if (showHelp && (e.code === 'Escape' || e.code === 'Space' || e.code === 'Enter')) { showHelp = false; return; }
   if (state !== 'play' && (e.code === 'Space' || e.code === 'Enter')) {
     e.preventDefault();
