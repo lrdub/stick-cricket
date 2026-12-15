@@ -470,8 +470,8 @@ function shotClauseFor(sw, hitAng, kind, b) {
     ]);
   }
   return pickFresh('ok', [
-    ` — works a ${shotNm} ${corr}`,
-    ` — nudges a ${shotNm} ${corr}`,
+    ` — works ${/^[aeiou]/i.test(shotNm) ? 'an' : 'a'} ${shotNm} ${corr}`,
+    ` — nudges ${/^[aeiou]/i.test(shotNm) ? 'an' : 'a'} ${shotNm} ${corr}`,
     ` — pushes the ${shotNm} ${corr}`,
     ` — steers a neat ${shotNm} ${corr}`
   ]);
@@ -479,7 +479,8 @@ function shotClauseFor(sw, hitAng, kind, b) {
 function ensureShotCommentated() {
   if (hb && !hb.shotAdded && hb.shotClause) {
     hb.shotAdded = true;
-    appendCommentary(hb.shotClause, false);
+    if (!comm.text) commentate(cap(hb.shotClause.replace(/^\s*—\s*/, '')), false); // batting-only line starts with the shot
+    else appendCommentary(hb.shotClause, false);
   }
 }
 function cap(s) { return s ? s[0].toUpperCase() + s.slice(1) : ''; }
@@ -487,13 +488,6 @@ function posLabel(name) {
   if (!name) return 'the fielder';
   const m = { '1st slip': 'first slip', '2nd slip': 'second slip', 'Keeper': 'the keeper' };
   return m[name] || name.toLowerCase();
-}
-// On a batter's first ball, lead the delivery line with who they are.
-function batIntro(desc) {
-  if (!batter || batter.balls > 0) return desc;
-  const b = batter.b, parts = b.name.split(' ');
-  const who = `${parts[0]} "${b.nick}" ${parts.slice(1).join(' ')}, the ${TRAITS[b.trait].label.toLowerCase()},`;
-  return `${card.length === 1 ? `${who} takes guard` : `New batter ${who} faces his first`}: ${desc.charAt(0).toLowerCase()}${desc.slice(1)}`;
 }
 function deliveryDesc(b, bw) {
   if (!b) return 'Delivery';
@@ -873,8 +867,8 @@ function swingAt(opt) {
   hb = { x: hx, y: hy, z: hz, vx: Math.sin(ang) * h, vz: -Math.cos(ang) * h, vy, ang, bounced: false, held: null, kind, t: 0, fielder: null, fielderRef: null, dropNote: null, shotAdded: false, fieldAdded: false, shotClause: shotClauseFor(swing, ang, kind, ball) };
   ball.active = false; ball.done = true;
   phase = 'hit'; phaseT = 0; ballTrail = [];
-  // Stage 1: as soon as the batsman hits it, describe the ball bowled
-  commentate(batIntro(deliveryDesc(ball, bowler.bw)), false);
+  // Commentary sticks to the batting: the line starts with the shot (the delivery is only described on dismissals)
+  comm = { text: '', shown: 0, age: 0, done: false };
   sfx(kind === 'block' ? 'block' : kind === 'edge' ? 'edge' : 'bat', kind === 'loft' || kind === 'ramp' ? 1.25 : kind === 'strong' ? 1 : 0.7);
   // Tactile feedback: hit-stop, screen shake, haptics, burst
   if (kind === 'loft' || kind === 'ramp') {
@@ -1022,7 +1016,6 @@ function update(dt) {
       streaker.quipped = true;
       quip('WOOHOO!', streaker.x, 2.0, streaker.z, 1300, '#ffe0f0', '#b00');
       quip('HEY! STOP!', streaker.x - streaker.dir * 5.5, 2.0, streaker.z + 0.6, 1300, '#e6f0ff', '#124');
-      commentate('Bit of unsolicited entertainment on the outfield — security earning their keep today.');
     }
     if (Math.abs(streaker.x) > 36) streaker = null;
   }
@@ -1087,7 +1080,7 @@ function update(dt) {
           const p = P(0, STUMP_H, 0); if (p) burst(p.x, p.y, '#fa0', 36);
           umpire = { pose: 'out', t: 0 };
           quip(ball.swung ? pick(["Fresh air!", "Timber!!", "Cleaned him up!"]) : pick(["Brilliant leave, mate.", "Left a straight one!"]), 0.35, 1.3, fielders[0].z, 1900);
-          const del = batIntro(deliveryDesc(ball, bowler.bw));
+          const del = deliveryDesc(ball, bowler.bw);
           const line = ball.swung
             ? del + pickFresh('bwld', [
                 ' — CLEAN BOWLED! Timber! Right through the gate!',
@@ -1108,20 +1101,11 @@ function update(dt) {
         k.x = Math.max(-0.75, Math.min(0.85, ball.x * 0.85 + k.x * 0.15));
         keeperTake = { x: ball.x, y: ty, z: k.z - 0.15, t: 0 }; sfx('catch', 0.55);
         if (!ball.swung && Math.random() < 0.4) quip(pick(["Good carry!", "Nothing doing.", "Right in the mitts!"]), k.x + 0.35, 1.35, k.z, 1300);
-        const del = batIntro(deliveryDesc(ball, bowler.bw));
         const line = ball.swung
-          ? del + (bowler.bw.kind === 'spin'
-              ? pickFresh('msSp', [' — BEATEN in the flight! Cleanly gathered by the keeper.', ' — turns past the bat! Nearly unscrewed himself into the pitch.'])
-              : pickFresh('msPc', [
-                  ' — PLAY AND A MISS! Whizzes past the outside edge to the keeper!',
-                  ' — BEATEN! Swung hard enough to cool down the grandstand!',
-                  ' — Ripper of a ball, straight past the bat into the keeper\'s mitts.'
-                ]))
-          : del + pickFresh('lft', [
-              ' — wisely left alone, good carry through to the keeper.',
-              ' — shoulders arms, watched safely into the keeper\'s gloves.',
-              ' — lets it go through to the keeper, no need to flirt with that.'
-            ]);
+          ? (bowler.bw.kind === 'spin'
+              ? pickFresh('msSp', ['BEATEN in the flight!', 'Turns past the bat — nearly unscrewed himself!'])
+              : pickFresh('msPc', ['PLAY AND A MISS!', 'BEATEN! Swung hard enough to cool the grandstand!', 'Fresh air — past the outside edge.']))
+          : pickFresh('lft', ['Wisely left alone.', 'Shoulders arms.', 'Lets it go, no need to flirt with that.']);
         return endBall(0, ball.swung ? 'Missed it' : 'Left alone', '#aaa', 'Dot ball', false, line);
       }
     }
@@ -1182,7 +1166,7 @@ function headHit() {
   bowlerEmote = { type: 'shocked', t: 0 };
   quip(pick(["OH! RIGHT IN THE LID!", "CRACK!!", "OUCH!!"]), 1.05, 1.45, fielders[0].z, 360, '#ffe8e8', '#800');
   say('HEAD HIT!', '#ff4444', 'Straight bouncer to the helmet!', 900);
-  commentate(`${batIntro(deliveryDesc(ball, bowler.bw))} — caught flush on the helmet`, false);
+  commentate(`${deliveryDesc(ball, bowler.bw)} — caught flush on the helmet`, false);
 
   if (outcome === 'hitwicket') {
     after(260, () => {
@@ -1279,7 +1263,7 @@ function lbw() {
   quip('HOWZAT?!', -0.6, 2.0, bowler.z, 1000, '#ffe066', '#111');
   quip('HOWZAT?!', 0.35, 1.35, fielders[0].z, 1000, '#ffe066', '#111');
   say('HOWZAT?!', '#ffe066', 'Umpire is checking...', 1000);
-  commentate(`${batIntro(deliveryDesc(ball, bowler.bw))} — struck on the front pad, big LBW shout`, false);
+  commentate(why ? 'Struck on the pad, big shout' : `${deliveryDesc(ball, bowler.bw)} — struck on the front pad, big LBW shout`, false);
   buzz([15, 45, 15]);
 
   after(980, () => {
@@ -1290,8 +1274,8 @@ function lbw() {
       bowlerEmote = { type: 'grumpy', t: 0 };
       quip(pick(["Close one!", "That was miles high!"]), 0.35, 1.35, fielders[0].z, 1400);
       appendCommentary(pickFresh('lbwNo', [
-        ` — NOT OUT! ${why} — survives a huge shout!`,
-        ` — umpire shakes his head, NOT OUT! ${why}.`
+        ` — NOT OUT! ${why}.`,
+        ` — umpire says NOT OUT. ${why}.`
       ]), true);
       endBall(0, 'NOT OUT', '#9f9', why, false);
     } else {
@@ -1403,22 +1387,21 @@ function updateHit(dt) {
       ensureShotCommentated();
       const tail = hb.dropNote
         ? pickFresh('drp4', [
-            ' Rubbing salt in the wound — it skids away for FOUR!',
-            ' And it still races across the rope for FOUR!',
-            ' Trickles past the dive and away for FOUR!'
+            ' And it races away for FOUR!',
+            ' Trickles away for FOUR!'
           ])
         : six
           ? pickFresh('six', [
-              ' — HUGE! All the way into the stands for SIX — mind your meat pies!',
-              ' — sailing high over the rope for SIX!',
-              ' — goodbye! Into the second tier for SIX — someone just spilled a $14 beer!',
-              ' — monstrous strike, clears the boundary easily for SIX!'
+              ' — HUGE! Into the stands for SIX!',
+              ' — sailing over the rope for SIX!',
+              ' — goodbye! That is SIX!',
+              ' — mind the meat pies, SIX!'
             ])
           : pickFresh('four', [
-              ' — screaming across the outfield for FOUR!',
-              ' — pure timing, nobody\'s stopping that! FOUR!',
-              ' — whistles across the turf and crashes into the rope for FOUR!',
-              ' — exquisite placement, FOUR before the fielder even moves!'
+              ' — races away for FOUR!',
+              ' — nobody\'s stopping that, FOUR!',
+              ' — into the rope for FOUR!',
+              ' — beautifully placed, FOUR!'
             ]);
       appendCommentary(tail, true);
       return endBall(six ? 6 : 4, six ? 'SIX!' : 'FOUR!', six ? '#ff0' : '#0ff', describe(), true);
@@ -1494,28 +1477,9 @@ function updateHit(dt) {
       const fn = posLabel(f.name);
       hb.dropNote = { fielder: fn, spiked, parry };
       ensureShotCommentated();
-      const dropClause = spiked
-        ? pickFresh('dSpk', [
-            `. OUCH! DROPPED by ${fn} — spikes his fingers and dances like he's stood on Lego!`,
-            `. STINGER! Put down by ${fn} — shaking the hand like a wet terrier, needs an ice pack!`,
-            `. DROPPED! ${fn} jams his fingertips badly — waving it in agony, bring out the magic spray!`
-          ])
-        : parry
-          ? pickFresh('dPar', [
-              `. DROPPED by ${fn} at full stretch! That was a tough one though — just brushed the fingertips!`,
-              `. SO CLOSE! Full-length dive from ${fn}, parried off the fingertips!`,
-              `. HALF-CHANCE! ${fn} flings himself sideways, deflecting it off the fingertips!`
-            ])
-          : tough
-            ? pickFresh('dTgh', [
-                `. DROPPED in the field by ${fn}! That was a tough chance though!`,
-                `. PUT DOWN by ${fn} — travelled like a tracer bullet, hard to hold!`
-              ])
-            : pickFresh('dStd', [
-                `. DROPPED by ${fn}! Like trying to catch a wet bar of soap!`,
-                `. SHELLED by ${fn}! Don't look at the bowler — just stare at your boots!`,
-                `. Grassed by ${fn}! Burst right through the hands — a massive let-off!`
-              ]);
+      const dropClause = spiked ? `. DROPPED by ${fn} — and that stung!`
+        : parry ? `. Off the fingertips of ${fn} — a let-off!`
+        : pickFresh('dStd', [`. DROPPED by ${fn}!`, `. Put down by ${fn} — a life!`]);
       appendCommentary(dropClause, false);
       if (parry) {
         if (spiked) {
@@ -1591,35 +1555,11 @@ function fieldBall(f) {
     hb.fieldAdded = true;
     ensureShotCommentated();
     const r = runners.target;
-    const fn = posLabel(f.name);
     const rTxt = r === 0 ? 'no run' : r === 1 ? 'one run' : r === 2 ? 'two runs' : 'three runs';
-    if (hb.dropNote) {
-      const cleanTxt = fn === hb.dropNote.fielder
-        ? pickFresh('recS', [` ${cap(fn)} scrambles back up to keep them to ${rTxt}.`, ` ${cap(fn)} recovers quickly — ${rTxt}.`])
-        : pickFresh('recT', [` ${cap(fn)} swoops in on the backup — ${rTxt}.`, ` ${cap(fn)} sprints across to mop up for ${rTxt}.`, ` ${cap(fn)} covers well behind the drop, ${rTxt}.`]);
-      appendCommentary(cleanTxt, true);
-    } else if (r === 0) {
-      appendCommentary(hb.kind === 'block'
-        ? pickFresh('fBlk', [`, ${fn} watches it roll dead — no run.`, `, ${fn} swoops in quickly — dot ball.`, `, dies on the pitch, ${fn} collects — no run.`])
-        : pickFresh('fDot', [`, cut off sharply by ${fn} — no run.`, `, straight to ${fn}, brisk stop — dot ball.`, `, ${fn} slides across to deny the single.`, `, smothered cleanly at ${fn} — nothing doing.`, `, fielded smartly by ${fn}, fires it straight back.`]),
-        true);
-    } else if (r === 1) {
-      appendCommentary(pickFresh('f1', [
-        `, ${fn} swoops in and fires a flat return — quick single.`,
-        `, chased down by ${fn} to keep them to one.`,
-        `, ${fn} cuts it off on the circle — easy single.`,
-        `, scampers through for one as ${fn} gathers and throws.`,
-        `, ${fn} sprints across to cut it off — just the single.`
-      ]), true);
-    } else {
-      appendCommentary(pickFresh('f23', [
-        `, ${fn} gives chase into the deep — ${rTxt} well run.`,
-        `, long chase for ${fn}, strong throw back in — ${rTxt}.`,
-        `, hares after it from ${fn} and reels it in — ${rTxt} taken.`,
-        `, pushed hard between the wickets while ${fn} tracks it down — ${rTxt}.`,
-        `, ${fn} cuts it off short of the rope — ${rTxt} added.`
-      ]), true);
-    }
+    const tail = r === 0 ? (hb.kind === 'block' ? pickFresh('fBlk', [' — solid defence.', ' — dead bat, no run.']) : pickFresh('fDot', [' — no run.', ' — dot ball.', ' — straight to the fielder.']))
+      : r === 1 ? pickFresh('f1', [' — a single.', ' — quick single.', ' — they take one.'])
+      : ` — ${rTxt}.`;
+    appendCommentary(hb.dropNote ? ' ' + cap(tail.replace(' — ', '')) : tail, true);
   }
 }
 
