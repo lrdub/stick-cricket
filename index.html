@@ -114,16 +114,16 @@ const TRAITS = {
   allrounder: { label: 'ALL-ROUNDER', tol: 1, power: 1, loft: 1 }
 };
 const BATTERS = [
-  { name: 'Barry Wollop', nick: 'Biff', style: 'Clears the front leg and aims for the car park.', trait: 'slogger' },
-  { name: 'Nigel Pemberton', nick: 'The Wall', style: "Hasn't played a shot in anger since 2009.", trait: 'blocker' },
-  { name: 'Dev Rao', nick: 'Dazzler', style: 'Wristy and unflappable, with a cover drive like silk.', trait: 'allrounder' },
-  { name: 'Kev Brannigan', nick: 'Tank', style: 'Built like a beer fridge, swings like a barn door.', trait: 'slogger' },
-  { name: 'Archie Fotheringham', nick: 'Limpet', style: 'Leaves everything, then leaves some more.', trait: 'blocker' },
-  { name: 'Tommo Thompson', nick: 'Two-Speed', style: 'Nudges for an over, then goes berserk.', trait: 'allrounder' },
-  { name: 'Sanjay Pillai', nick: 'Sixy', style: 'Every ball is a free hit in his head.', trait: 'slogger' },
-  { name: 'Hamish McLeod', nick: 'Hammy', style: 'Plays it straight and talks a big game.', trait: 'allrounder' }
+  { name: 'Don Batman', nick: 'The Don', style: 'Averages 99.94 and takes every dot ball personally.', trait: 'allrounder' },
+  { name: 'Sachin Spectacular', nick: 'Little Master', style: 'Five foot five, straight drive like a laser beam.', trait: 'allrounder' },
+  { name: 'Virat Kohlossal', nick: 'King', style: 'Chases anything and glares at everyone.', trait: 'allrounder' },
+  { name: 'Steve Smath', nick: 'Smudge', style: 'Fidgets for a full minute, then leaves it anyway.', trait: 'blocker' },
+  { name: 'Rahul Dravwall', nick: 'The Wall', style: 'Bowlers retire before he gets out.', trait: 'blocker' },
+  { name: 'Chris Gaylestorm', nick: 'Universe Boss', style: 'Walks his singles, smashes his sixes.', trait: 'slogger' },
+  { name: 'Viv Richardsome', nick: 'Master Blaster', style: 'Chewing gum, no helmet, no mercy.', trait: 'slogger' },
+  { name: 'AB de Villainy', nick: 'Mr 360', style: 'Hits it to parts of the ground that don\'t exist.', trait: 'slogger' }
 ];
-const batShort = b => b.nick + ' ' + b.name.split(' ').slice(-1)[0]; // "Biff Wollop"
+const batShort = b => b.name; // scoreboard / scorecard name
 
 function P(x, y, z, c = cam) {
   const vx = x - c.x, vy = y - c.y, vz = z - c.z, s = Math.sin(c.th), co = Math.cos(c.th);
