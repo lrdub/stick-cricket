@@ -161,6 +161,7 @@ let umpire = { pose: 'idle', t: 0 };
 let bubbles = [], pigeon = null, streaker = null, duck = null;
 let headHitFx = null, bloodPools = [], bloodDrops = [], keeperTake = null, dropCount = 0;
 let comm = { text: '', shown: 0, age: 0, done: true };
+let ballLog = []; // one entry per ball this innings: runs, shot angle, timing error, where it ended up
 let batDeck = [], batter = null, card = [], batBanner = null; // current batter, innings scorecard, "new batter" banner
 let sixStreak = 0, bowlerEmote = null, batEmote = null, milestones = {}, seenPigeon = false, seenStreaker = false;
 let drag = null, mouse = { x: 0, y: 0, active: false };
@@ -685,7 +686,7 @@ function newInnings(m) {
   comm = { text: '', shown: 0, age: 0, done: true };
   voiceStop();
   showHelp = false; paused = false;
-  card = []; batter = null; nextBatter();
+  card = []; batter = null; ballLog = []; nextBatter();
   state = 'play'; newBall();
 }
 
@@ -1376,6 +1377,7 @@ function updateHit(dt) {
     ballTrail.push({ x: hb.x, y: hb.y, z: hb.z, life: hb.kind === 'loft' || hb.kind === 'ramp' ? 380 : 220, max: hb.kind === 'loft' || hb.kind === 'ramp' ? 380 : 220, color: trailCol });
     const out = Math.hypot(hb.x, hb.z - FIELD_C) > ROPE_R;
     if (out) {
+      hb.endPt = { x: hb.x, z: hb.z };
       hb.ended = true; hb.vx *= 0.05; hb.vz *= 0.05;
       const six = !hb.bounced;
       umpire = { pose: six ? 'six' : 'four', t: 0 };
@@ -1432,7 +1434,7 @@ function updateHit(dt) {
       sfx('catch', c.caught ? 1 : 0.6);
       if (c.caught) {
         hb.x = c.ix; hb.y = c.iy; hb.z = c.iz;
-        hb.caughtBy = f; hb.ended = true; f.target = null;
+        hb.caughtBy = f; hb.ended = true; f.target = null; hb.endPt = { x: c.ix, z: c.iz };
         umpire = { pose: 'out', t: 0 };
         const screamer = c.type === 'dive';
         crowdCheer = screamer ? 2200 : 1400;
@@ -1574,6 +1576,7 @@ function fieldBall(f) {
   runners.target = Math.max(0, Math.min(3, Math.floor((tReturn - RUN_START) / RUN_TIME)));
   if (hb.kind === 'block' && runners.target > 1) runners.target = 1;
   hb.held = { fx: f.x, fz: f.z, tx: 0.3, tz, t: 0, pick: pickT, dur };
+  if (!hb.endPt) hb.endPt = { x: f.x, z: f.z };
   hb.fielder = f.name; hb.fielderRef = f;
   f.target = null;
   // Stage 3: append the fielding call as soon as the fielder gathers the ball
@@ -1669,6 +1672,9 @@ function endBall(result, label, color, sub, keepCam, commLine) {
     }
   }
   thisOver.push(result); lastResult = result;
+  ballLog.push({ result, runs: typeof result === 'number' ? result : 0, bat: card.length - 1,
+    ang: hb ? hb.ang : null, end: hb && hb.endPt ? { ...hb.endPt } : null, kind: hb ? hb.kind : null,
+    dt: ball.swung ? ball.lastDtRaw / SPEED : null }); // dt: ms early (+) / late (-) against the ideal contact point
   const overDone = balls % 6 === 0;
   const inningsDone = (chasing() && score >= target) || wickets >= WICKETS || balls >= OVERS * 6;
   const duckNote = (result === 'W' && batter.runs === 0)
@@ -3179,10 +3185,79 @@ function drawInningsOver() {
     text(`${score}/${wickets} off ${balls} balls • ${bestTxt}`, W / 2, ov.subY, isPortrait ? 17 : 20, '#ffe066', 'center', true, W - 30);
   }
   drawScorecard(ov.card);
+  drawInningsStats(ov.stats);
   drawButton(UI.againBtn, 'PLAY AGAIN', '#2e9b4b', '#fff', isPortrait ? 22 : 21);
   drawButton(UI.menuBtn, 'MENU', 'rgba(255,255,255,0.15)', '#fff', 14);
   drawButton(UI.oHelpBtn, '? HELP', 'rgba(255,255,255,0.15)', '#fff', 14);
   drawButton(UI.oHintBtn, hints ? 'HINTS: ON' : 'HINTS: OFF', hints ? '#e0b800' : 'rgba(255,255,255,0.15)', hints ? '#111' : '#fff', 13);
+}
+
+// distance from the batter to the rope along shot angle a (0 = straight, + = off side)
+function ropeDist(a) {
+  const fz = BZ - FIELD_C, fd = -Math.cos(a) * fz;
+  return -fd + Math.sqrt(fd * fd - fz * fz + ROPE_R * ROPE_R);
+}
+function inningsStats() {
+  const runs = ballLog.reduce((s, b) => s + b.runs, 0), n = ballLog.length;
+  const fours = ballLog.filter(b => b.result === 4).length, sixes = ballLog.filter(b => b.result === 6).length;
+  const dots = ballLog.filter(b => b.result === 0).length;
+  const sw = ballLog.filter(b => b.dt != null), avg = sw.length ? sw.reduce((s, b) => s + b.dt, 0) / sw.length : null;
+  const timing = avg == null ? 'no shots' : Math.abs(avg) < 6 ? 'spot on' : `${Math.round(Math.abs(avg))} ms ${avg > 0 ? 'early' : 'late'}`;
+  return { sr: n ? (runs / n * 100).toFixed(1) : '0.0', fours, sixes, dots, timing, swings: sw.length };
+}
+function drawInningsStats(r) {
+  const st = inningsStats();
+  const items = [['STRIKE RATE', st.sr], ['FOURS / SIXES', `${st.fours} / ${st.sixes}`], ['DOT BALLS', String(st.dots)], ['AVG TIMING', st.timing]];
+  // side-by-side (wheel left, numbers right) when there's room, otherwise wheel on top and a 2x2 grid below
+  let R = Math.min((r.h - 50) / 2, 100);
+  const side = r.w - 2 * R - 44 >= 170;
+  if (!side) R = Math.max(40, Math.min(r.w * 0.28, (r.h - 50 - 96) / 2));
+  const h = side ? Math.min(r.h, 2 * R + 56) : Math.min(r.h, 2 * R + 56 + 96);
+  ctx.fillStyle = 'rgba(12,24,16,0.88)'; roundRect(r.x, r.y, r.w, h, 12); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,224,102,0.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+  text('INNINGS STATS', r.x + 12, r.y + 22, 12, '#ffe066', 'left', false);
+  const cx = side ? r.x + 16 + R : r.x + r.w / 2, cy = r.y + 38 + R;
+  // wagon wheel: field, 30-yard circle, pitch, then one line per scoring shot
+  ctx.fillStyle = '#2f7a2a'; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+  ctx.beginPath(); ctx.arc(cx, cy, R * 0.45, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = '#c9b27a'; ctx.fillRect(cx - R * 0.04, cy - R * 0.28, R * 0.08, R * 0.32);
+  const by = cy; // batter's end sits at the centre; the bowler's end is up the screen (like the batting view)
+  ctx.lineCap = 'round';
+  for (const b of ballLog) {
+    if (b.ang == null || (b.runs === 0 && b.result !== 'W')) continue;
+    let a = b.ang, frac;
+    if (b.end) { const dx = b.end.x, dz = b.end.z - BZ; a = Math.atan2(dx, -dz); frac = Math.hypot(dx, dz) / ropeDist(a); }
+    else frac = [0, 0.4, 0.55, 0.7, 1, 1, 1][b.runs] || 0.5;
+    if (b.result === 4 || b.result === 6) frac = 1;
+    frac = Math.max(0.12, Math.min(1, frac));
+    const ex = cx + Math.sin(a) * R * frac, ey = by - Math.cos(a) * R * frac;
+    if (b.result === 'W') { ctx.fillStyle = '#ff5050'; ctx.beginPath(); ctx.arc(ex, ey, 3.5, 0, Math.PI * 2); ctx.fill(); continue; }
+    ctx.strokeStyle = b.result === 6 ? '#ffe640' : b.result === 4 ? '#3fe0ff' : 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = b.result === 6 ? 3 : b.result === 4 ? 2.5 : 1.6;
+    ctx.beginPath(); ctx.moveTo(cx, by); ctx.lineTo(ex, ey); ctx.stroke();
+  }
+  ctx.lineCap = 'butt';
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(cx, by, 2.5, 0, Math.PI * 2); ctx.fill();
+  // legend under the wheel
+  ctx.font = 'bold 10px Arial'; ctx.textAlign = 'left';
+  const leg = [['1-3', '#fff'], ['4', '#3fe0ff'], ['6', '#ffe640'], ['OUT', '#ff5050']];
+  let lx = cx - 70; const ly = cy + R + 14;
+  for (const [t, c] of leg) { ctx.fillStyle = c; ctx.fillRect(lx, ly - 7, 9, 3); ctx.fillStyle = '#cfd8d2'; ctx.fillText(t, lx + 12, ly - 2); lx += 12 + ctx.measureText(t).width + 12; }
+  ctx.textAlign = 'center'; ctx.font = '9px Arial'; ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillText('OFF', cx + R * 0.72, cy - R * 0.62); ctx.fillText('LEG', cx - R * 0.72, cy - R * 0.62);
+  // numbers
+  const valFs = isPortrait ? 18 : 19;
+  items.forEach(([lbl, val], i) => {
+    let x, y;
+    if (side) { x = r.x + 2 * R + 36; y = r.y + 44 + i * ((2 * R) / 4 + 4); }
+    else { x = r.x + 16 + (i % 2) * (r.w / 2); y = cy + R + 34 + Math.floor(i / 2) * 44; }
+    const wMax = side ? r.x + r.w - x - 12 : r.w / 2 - 24;
+    ctx.textAlign = 'left'; ctx.font = 'bold 10.5px Arial'; ctx.fillStyle = '#9fb8a6'; ctx.fillText(lbl, x, y, wMax);
+    ctx.font = `bold ${valFs}px Arial`; ctx.fillStyle = '#fff'; ctx.fillText(val, x, y + valFs + 3, wMax);
+  });
+  if (st.swings) { ctx.font = '10px Arial'; ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.textAlign = 'right'; ctx.fillText(`over ${st.swings} swing${st.swings === 1 ? '' : 's'}`, r.x + r.w - 12, r.y + 22); }
 }
 
 function drawScorecard(r) {
