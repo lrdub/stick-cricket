@@ -335,6 +335,92 @@ function toggleVoice() {
   else voiceSay('Commentary on.', true, true);
   say(voiceOn ? 'Voice ON' : 'Voice OFF', '#7fd7ff', '', 900);
 }
+// ===================== Sound effects (Web Audio, synthesised: no audio files) =====================
+const AC = window.AudioContext || window.webkitAudioContext;
+let soundOn = !!AC && localStorage.getItem('stickSound') !== '0';
+let actx = null, sfxBus = null, noiseBuf = null;
+// Browsers only start audio from a user gesture: create/resume the context on the first tap or key.
+function unlockAudio() {
+  if (!AC) return;
+  try {
+    if (!actx) {
+      actx = new AC();
+      const comp = actx.createDynamicsCompressor();
+      sfxBus = actx.createGain(); sfxBus.gain.value = 0.9;
+      sfxBus.connect(comp); comp.connect(actx.destination);
+      const n = actx.sampleRate * 2; noiseBuf = actx.createBuffer(1, n, actx.sampleRate);
+      const d = noiseBuf.getChannelData(0); for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    }
+    if (actx.state === 'suspended') actx.resume();
+  } catch (_) {}
+}
+function env(g, t, peak, attack, dur) {
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+}
+function sNoise(t, dur, type, freq, q, peak, attack = 0.002, dest = sfxBus) {
+  const src = actx.createBufferSource(), f = actx.createBiquadFilter(), g = actx.createGain();
+  src.buffer = noiseBuf; f.type = type; f.frequency.value = freq; f.Q.value = q;
+  env(g, t, peak, attack, dur);
+  src.connect(f); f.connect(g); g.connect(dest);
+  src.start(t, Math.random() * 1.5); src.stop(t + dur + 0.05);
+  return g;
+}
+function sTone(t, dur, f0, f1, peak, type = 'sine', attack = 0.003) {
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  env(g, t, peak, attack, dur);
+  o.connect(g); g.connect(sfxBus); o.start(t); o.stop(t + dur + 0.05);
+}
+function sfx(name, power = 1) {
+  if (!soundOn || !actx || actx.state !== 'running') return;
+  const t = actx.currentTime + 0.004;
+  try {
+    if (name === 'bat') { // willow crack: bright click + short woody ring
+      sNoise(t, 0.045, 'highpass', 2200, 0.7, 1.1 * power);
+      sNoise(t, 0.11 + 0.04 * power, 'bandpass', 1000 + 500 * power, 5, 1.8 * power);
+      sTone(t, 0.08 + 0.03 * power, 560 + 160 * power, 400, 0.4 * power, 'triangle');
+    } else if (name === 'edge') { // thin nick
+      sNoise(t, 0.03, 'highpass', 3500, 0.8, 0.9);
+      sTone(t, 0.05, 1700, 1300, 0.16, 'triangle');
+    } else if (name === 'block') { // dead-bat knock
+      sNoise(t, 0.06, 'lowpass', 900, 0.8, 1.0);
+      sTone(t, 0.09, 240, 160, 0.55, 'triangle');
+    } else if (name === 'stumps') { // thud into the timber + bails rattling
+      sTone(t, 0.22, 190, 95, 0.8, 'triangle');
+      sNoise(t, 0.09, 'bandpass', 900, 3, 1.3);
+      for (const [dt, f, p] of [[0.03, 2600, 0.35], [0.08, 3200, 0.25], [0.15, 2900, 0.2], [0.24, 3400, 0.12]]) {
+        sNoise(t + dt, 0.035, 'bandpass', f, 6, p * 2);
+        sTone(t + dt, 0.05, f * 0.5, f * 0.45, p * 0.25, 'square');
+      }
+    } else if (name === 'catch') { // leather into palms
+      sNoise(t, 0.07, 'lowpass', 1300, 0.9, 1.5 * power);
+      sTone(t, 0.06, 150, 110, 0.55 * power);
+    } else if (name === 'cheer') { // crowd roar swelling and fading, with a few whistles for the big ones
+      const dur = 1.6 + 0.9 * power;
+      for (const [f, q, p] of [[700, 0.6, 0.3], [1500, 0.9, 0.18], [3000, 1.2, 0.07]]) {
+        const m = actx.createGain(), lfo = actx.createOscillator(), lg = actx.createGain(); // envelope x (1 +- 0.3 flutter)
+        m.gain.value = 1; m.connect(sfxBus);
+        lfo.frequency.value = 5 + Math.random() * 4; lg.gain.value = 0.3;
+        lfo.connect(lg); lg.connect(m.gain); lfo.start(t); lfo.stop(t + dur + 0.05);
+        sNoise(t, dur, 'bandpass', f, q, p * power, 0.35, m);
+      }
+      if (power >= 1.2) for (let i = 0; i < 2; i++) {
+        const w0 = t + 0.25 + Math.random() * 0.6;
+        sTone(w0, 0.45, 1500 + Math.random() * 400, 2400 + Math.random() * 500, 0.05, 'sine', 0.08);
+      }
+    }
+  } catch (_) {}
+}
+function toggleSound() {
+  if (!AC) return;
+  soundOn = !soundOn; localStorage.setItem('stickSound', soundOn ? '1' : '0');
+  buzz([10]); unlockAudio();
+  if (soundOn) setTimeout(() => sfx('bat', 0.8), 30);
+  say(soundOn ? 'Sound ON' : 'Sound OFF', '#9fe0a8', '', 900);
+}
+
 function shotClauseFor(sw, hitAng, kind, b) {
   const shotNm = cricketShotName(sw, hitAng, b);
   const corr = corridorName(hitAng, kind);
@@ -500,7 +586,7 @@ const CLOUDS = Array.from({ length: 6 }, (_, i) => ({
 
 // ===================== UI hit rects =====================
 const BLOCK_R = 42;
-const UI = { pause: {}, hint: {}, help: {}, playBtn: {}, helpBtn: {}, hintBtn: {}, hapBtn: {}, voiceBtn: {}, voice: {}, closeHelp: {}, chaseBtn: {},
+const UI = { pause: {}, hint: {}, help: {}, playBtn: {}, helpBtn: {}, hintBtn: {}, hapBtn: {}, voiceBtn: {}, voice: {}, closeHelp: {}, chaseBtn: {}, soundBtn: {}, pauseSound: {},
   againBtn: {}, menuBtn: {}, oHelpBtn: {}, oHintBtn: {}, ov: {} };
 function padGeom() {
   const r = Math.min(94, W * 0.205);
@@ -514,7 +600,7 @@ function updateUI() {
   UI.hint = { x: rightX - sz * 2 - 8, y: topY, w: sz, h: sz };
   UI.help = { x: rightX - sz * 3 - 16, y: topY, w: sz, h: sz };
   UI.voice = TTS ? { x: rightX - sz * 4 - 24, y: topY, w: sz, h: sz } : { x: UI.help.x, y: -999, w: 0, h: 0 };
-  const btnW = isPortrait ? Math.min(280, W - 80) : 260;
+  const btnW = isPortrait ? Math.min(300, W - 60) : 300;
   const cx = W / 2;
   const playY = isPortrait ? Math.round(H * 0.56) : Math.round(H * 0.55);
   const pillW = Math.round((btnW - 12) / 2);
@@ -522,8 +608,11 @@ function updateUI() {
   UI.chaseBtn = { x: cx + 6, y: playY, w: pillW, h: 60 };
   UI.helpBtn = { x: cx - btnW / 2, y: playY + 76, w: pillW, h: 44 };
   UI.hintBtn = { x: cx + 6, y: playY + 76, w: pillW, h: 44 };
-  UI.hapBtn = { x: cx - 95, y: playY + 132, w: 190, h: 36 };
-  UI.voiceBtn = { x: cx - 95, y: playY + ('vibrate' in navigator ? 176 : 132), w: 190, h: 36 };
+  const toggles = ['vibrate' in navigator && 'hapBtn', TTS && 'voiceBtn', AC && 'soundBtn'].filter(Boolean);
+  UI.hapBtn = {}; UI.voiceBtn = {}; UI.soundBtn = {};
+  const tw = (btnW - 8 * (toggles.length - 1)) / Math.max(1, toggles.length);
+  toggles.forEach((k, i) => { UI[k] = { x: cx - btnW / 2 + i * (tw + 8), y: playY + 132, w: tw, h: 36 }; });
+  UI.pauseSound = { x: cx - 100, y: Math.round(H * 0.6), w: 200, h: 44 };
   const cardW = isPortrait ? Math.min(430, W - 36) : Math.min(640, W - 80);
   const cardH = isPortrait ? Math.min(540, H - 100) : Math.min(436, H - 44);
   UI.closeHelp = { x: cx - 90, y: (H + cardH) / 2 - 58, w: 180, h: 44, cardW, cardH };
@@ -778,6 +867,7 @@ function swingAt(opt) {
   phase = 'hit'; phaseT = 0; ballTrail = [];
   // Stage 1: as soon as the batsman hits it, describe the ball bowled
   commentate(deliveryDesc(ball, bowler.bw), false);
+  sfx(kind === 'block' ? 'block' : kind === 'edge' ? 'edge' : 'bat', kind === 'loft' || kind === 'ramp' ? 1.25 : kind === 'strong' ? 1 : 0.7);
   // Tactile feedback: hit-stop, screen shake, haptics, burst
   if (kind === 'loft' || kind === 'ramp') {
     hitStop = 46; triggerShake(6.5, 240); buzz([26]);
@@ -984,7 +1074,7 @@ function update(dt) {
         ball.stumpChecked = true;
         const sp = ballPos(0);
         if (Math.abs(sp.x) < STUMP_HALF && sp.y < STUMP_H) {
-          ball.active = false; stumpsHit = { t: 0 };
+          ball.active = false; stumpsHit = { t: 0 }; sfx('stumps');
           triggerShake(9, 320); buzz([40, 30, 60]);
           const p = P(0, STUMP_H, 0); if (p) burst(p.x, p.y, '#fa0', 36);
           umpire = { pose: 'out', t: 0 };
@@ -1008,7 +1098,7 @@ function update(dt) {
         const k = fielders[0];
         const ty = Math.max(0.22, Math.min(1.85, ball.y));
         k.x = Math.max(-0.75, Math.min(0.85, ball.x * 0.85 + k.x * 0.15));
-        keeperTake = { x: ball.x, y: ty, z: k.z - 0.15, t: 0 };
+        keeperTake = { x: ball.x, y: ty, z: k.z - 0.15, t: 0 }; sfx('catch', 0.55);
         if (!ball.swung && Math.random() < 0.4) quip(pick(["Good carry!", "Nothing doing.", "Right in the mitts!"]), k.x + 0.35, 1.35, k.z, 1300);
         const del = deliveryDesc(ball, bowler.bw);
         const line = ball.swung
@@ -1089,7 +1179,7 @@ function headHit() {
   if (outcome === 'hitwicket') {
     after(260, () => {
       if (!headHitFx) return;
-      stumpsHit = { t: 0 };
+      stumpsHit = { t: 0 }; sfx('stumps');
       headHitFx.stumpsDone = true;
       headHitFx.sortZ = 0.08;
       triggerShake(8.5, 280); buzz([40, 30, 60]);
@@ -1339,6 +1429,7 @@ function updateHit(dt) {
         const tp = P(c.ix, 0.1, c.iz);
         if (tp) burst(tp.x, tp.y, '#7ec850', 14, 0.0009);
       }
+      sfx('catch', c.caught ? 1 : 0.6);
       if (c.caught) {
         hb.x = c.ix; hb.y = c.iy; hb.z = c.iz;
         hb.caughtBy = f; hb.ended = true; f.target = null;
@@ -1606,6 +1697,8 @@ function endBall(result, label, color, sub, keepCam, commLine) {
     comm.done = true;
   }
   say(label, color, sub, headHitFx ? 2450 : 1700);
+  const chaseWon = inningsDone && chasing() && score >= target;
+  if (chaseWon || result === 6 || result === 4 || result === 'W' || milestoneNote) sfx('cheer', chaseWon ? 1.6 : result === 6 ? 1.4 : milestoneNote ? 1.2 : result === 4 ? 1 : 0.8);
   if (result === 6 || result === 4) { const p = P(hb.x, hb.y, hb.z); if (p) burst(p.x, p.y, color, 34); }
   const delay = headHitFx ? 2600 : overDone ? 2150 : hawkEye ? 1750 : keepCam ? 1650 : 1450;
   after(delay, () => {
@@ -2895,7 +2988,7 @@ function drawHUD() {
 
   if (phase === 'hit' && runners.s >= 1) text(`Runs: ${Math.floor(runners.s)}`, W - safe.right - 74, sbY + sbH + 28, 22);
 
-  if (banner) {
+  if (banner && !paused) {
     ctx.globalAlpha = Math.min(1, banner.t / 300);
     const bwBox = Math.min(440, W - 36), by = isPortrait ? H * 0.28 : 145;
     ctx.fillStyle = 'rgba(0,0,0,0.72)'; roundRect(W / 2 - bwBox / 2, by, bwBox, banner.dusk ? 102 : 86, 12); ctx.fill();
@@ -2904,7 +2997,7 @@ function drawHUD() {
     if (banner.dusk) text('DEATH OVER • UNDER LIGHTS', W / 2, by + 88, 13, '#ffb37b', 'center', false);
     ctx.globalAlpha = 1;
   }
-  if (batBanner) {
+  if (batBanner && !paused) {
     const b = batBanner.b, bwBox = Math.min(440, W - 36);
     let by = isPortrait ? H * 0.28 : 145;
     if (banner) by += (banner.dusk ? 102 : 86) + 8;
@@ -2992,7 +3085,7 @@ function drawButton(r, label, bg, fg = '#fff', size = 20) {
   ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 2; ctx.stroke();
   ctx.font = `bold ${size}px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif`;
   ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(label, r.x + r.w / 2, r.y + r.h / 2 + 1);
+  ctx.fillText(label, r.x + r.w / 2, r.y + r.h / 2 + 1, r.w - 8);
   ctx.textBaseline = 'alphabetic';
 }
 
@@ -3022,7 +3115,7 @@ function drawHelpModal() {
     ['ARROW / WASD COMBOS', '↑ Drive • ↑+→ Cover Drive • → Cut • ↓+→ Late Cut • ↓ Ramp • ↓+← Hook / Glance • ← Pull / Flick • ↑+← On Drive / Clip • Space Block.'],
     ['MOUSE AIM', 'Move your mouse around the batsman to preview any shot, then click as the ball arrives. Click inside the center circle to block.'],
     ['READ THE BALL', 'Drive full balls, pull/hook short ones at you, cut short ones outside off, and ramp pace over the keeper.'],
-    ['MATCH FORMAT', `${OVERS} overs (swing, spin, express pace under lights!) • ${WICKETS} wickets. CHASE (C on the menu): reach a random target. H = Hints, V = Voice, P = Pause.`]
+    ['MATCH FORMAT', `${OVERS} overs (swing, spin, express pace under lights!) • ${WICKETS} wickets. CHASE (C on the menu): reach a random target. H = Hints, V = Voice, M = Sound, P = Pause.`]
   ];
   let cy = y + 72;
   const maxTextW = cardW - 44;
@@ -3051,6 +3144,7 @@ function drawOverlay() {
   if (paused && state === 'play') {
     text('PAUSED', W / 2, H * 0.42, 50);
     text('Tap anywhere to resume', W / 2, H * 0.52, 22, '#ffe066');
+    if (AC) drawButton(UI.pauseSound, (soundOn ? 'SOUND: ON' : 'SOUND: OFF') + (isPortrait ? '' : '  (M)'), soundOn ? 'rgba(120,220,140,0.35)' : 'rgba(255,255,255,0.12)', '#fff', 15);
     drawHelpIconButton(); drawHintButton(); drawVoiceButton();
   } else if (state === 'menu') {
     const ty = isPortrait ? H * 0.25 : H * 0.24;
@@ -3064,10 +3158,9 @@ function drawOverlay() {
     drawModeButton(UI.chaseBtn, 'CHASE', 'Beat a target', '#b8641e');
     drawButton(UI.helpBtn, '? HOW TO PLAY', 'rgba(255,255,255,0.15)', '#fff', 14);
     drawButton(UI.hintBtn, hints ? 'HINTS: ON' : 'HINTS: OFF', hints ? '#e0b800' : 'rgba(255,255,255,0.15)', hints ? '#111' : '#fff', 14);
-    if ('vibrate' in navigator) {
-      drawButton(UI.hapBtn, haptics ? 'HAPTICS: ON' : 'HAPTICS: OFF', 'rgba(255,255,255,0.1)', '#ddd', 13);
-    }
-    if (TTS) drawButton(UI.voiceBtn, voiceOn ? 'COMMENTARY VOICE: ON' : 'COMMENTARY VOICE: OFF', voiceOn ? 'rgba(80,190,255,0.35)' : 'rgba(255,255,255,0.1)', '#fff', 13);
+    if ('vibrate' in navigator) drawButton(UI.hapBtn, haptics ? 'HAPTICS ON' : 'HAPTICS OFF', haptics ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.1)', '#ddd', 12);
+    if (TTS) drawButton(UI.voiceBtn, voiceOn ? 'VOICE ON' : 'VOICE OFF', voiceOn ? 'rgba(80,190,255,0.35)' : 'rgba(255,255,255,0.1)', '#fff', 12);
+    if (AC) drawButton(UI.soundBtn, soundOn ? 'SOUND ON' : 'SOUND OFF', soundOn ? 'rgba(120,220,140,0.35)' : 'rgba(255,255,255,0.1)', '#fff', 12);
   } else if (state === 'over') {
     drawInningsOver();
   }
@@ -3182,7 +3275,7 @@ function aimFromPoint(x, y) {
 
 function handlePointerDown(e) {
   e.preventDefault();
-  unlockVoice();
+  unlockVoice(); unlockAudio();
   const { x, y } = toLogical(e.clientX, e.clientY);
   if (showHelp) {
     if (inRect(x, y, UI.closeHelp, 12) || Math.abs(x - W / 2) > UI.closeHelp.cardW / 2 || Math.abs(y - H / 2) > UI.closeHelp.cardH / 2) {
@@ -3202,6 +3295,7 @@ function handlePointerDown(e) {
     if (inRect(x, y, UI.hintBtn)) { toggleHints(); return; }
     if ('vibrate' in navigator && inRect(x, y, UI.hapBtn)) { toggleHaptics(); return; }
     if (TTS && inRect(x, y, UI.voiceBtn)) { toggleVoice(); return; }
+    if (AC && inRect(x, y, UI.soundBtn)) { toggleSound(); return; }
     if (inRect(x, y, UI.playBtn, 6)) { buzz([15]); newInnings('classic'); return; }
     if (inRect(x, y, UI.chaseBtn, 6)) { buzz([15]); newInnings('chase'); return; }
     return;
@@ -3210,7 +3304,7 @@ function handlePointerDown(e) {
   if (inRect(x, y, UI.hint)) { toggleHints(); return; }
   if (inRect(x, y, UI.voice)) { toggleVoice(); return; }
   if (inRect(x, y, UI.pause)) { paused = !paused; buzz([8]); return; }
-  if (paused) { paused = false; return; }
+  if (paused) { if (AC && inRect(x, y, UI.pauseSound)) toggleSound(); else paused = false; return; }
   if (cam !== KEEPER_CAM) return;
 
   // Support both instant 0ms tap AND hold-then-swipe on touchscreens
@@ -3291,8 +3385,9 @@ function flushKeyChord(useCurrentZ = false) {
 
 addEventListener('keydown', e => {
   if (e.repeat) return;
-  unlockVoice();
+  unlockVoice(); unlockAudio();
   if (e.code === 'KeyV') { toggleVoice(); return; }
+  if (e.code === 'KeyM') { toggleSound(); return; }
   if (state === 'menu' && e.code === 'KeyC' && !showHelp) return newInnings('chase');
   if (showHelp && (e.code === 'Escape' || e.code === 'Space' || e.code === 'Enter')) { showHelp = false; return; }
   if (state !== 'play' && (e.code === 'Space' || e.code === 'Enter')) {
