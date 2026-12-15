@@ -2,7 +2,7 @@
 import fs from 'fs';
 const js = fs.readFileSync(new URL('../../index.html', import.meta.url), 'utf8').match(/<script>([\s\S]*)<\/script>/)[1];
 const fnSrc = name => { const a = js.indexOf(`function ${name}(`); let d = 0, i = js.indexOf('{', a); for (; i < js.length; i++) { if (js[i] === '{') d++; else if (js[i] === '}' && !--d) break; } return js.slice(a, i + 1); };
-const idx = JSON.parse(fs.readFileSync(new URL('../../voice/george/index.json', import.meta.url)));
+const idx = JSON.parse(fs.readFileSync(new URL('../../voice/grant/index.json', import.meta.url)));
 const misses = [];
 const env = new Function('clipIdx', 'clipMaxWords', 'console', `const KEEP_CAPS = /^(LBW|DRS|TV|MCG|SCG)$/;\n${fnSrc('speechText')}\n${fnSrc('voicePhrases')}\n${fnSrc('clipPlan')}\nreturn { speechText, clipPlan };`)(
   idx.clips, idx.maxWords, { warn: (...a) => misses.push(a.slice(1, 3).join(' ')) });

@@ -230,9 +230,9 @@ function appendCommentary(extra, done = false) {
 // ===================== Spoken commentary =====================
 // Speaks the progressive text commentary aloud. Only the new part of each line is spoken,
 // stale chunks are dropped so the voice never lags far behind play, and big moments interrupt.
-// Voice: pre-recorded clips (Kokoro neural TTS, voice "George", built by tools/voice) stitched phrase by
-// phrase on the Web Audio clock. Anything without a recording falls back to the browser's speech engine.
-const APP_VERSION = '1.21'; // shown on the start screen; bump with CACHE in sw.js
+// Voice: pre-recorded ElevenLabs clips (voice "Grant", built by tools/voice), one per phrase, played back to back
+// on the Web Audio clock. Anything without a recording falls back to the browser's speech engine.
+const APP_VERSION = '1.22'; // shown on the start screen; bump with CACHE in sw.js
 const TTS = ('speechSynthesis' in window && 'SpeechSynthesisUtterance' in window) ? window.speechSynthesis : null;
 const CLIPS_OK = !!(window.AudioContext || window.webkitAudioContext) && 'fetch' in window;
 const VOICE = !!TTS || CLIPS_OK;
@@ -292,14 +292,14 @@ function voicePhrases(s) {
 function voiceMood(raw) {
   const caps = /\b[A-Z]{3,}\b/.test(raw.replace(/\bLBW\b/g, ''));
   const bang = (raw.match(/!/g) || []).length;
-  // the biggest moments get the most lift (clips: faster playback = higher pitch, plus extra gain)
+  // (the recorded clips are already acted, so they only get a little extra volume for big moments)
   const huge = /\b(SIX|BOWLED|HAT-TRICK|SCREAMER|BLINDER|UNBELIEVABLE|GONE|OUT|CAUGHT|TAKEN)\b/.test(raw);
-  if (caps && bang) return { rate: 1.14, pitch: 1.18, vol: 1, clipRate: huge ? 1.1 : 1.07, clipVol: huge ? 1 : 0.92 };
-  if (caps || bang) return { rate: 1.08, pitch: 1.08, vol: 1, clipRate: 1.04, clipVol: 0.86 };
-  return { rate: 1.05, pitch: 0.95, vol: 0.9, clipRate: 1, clipVol: 0.74 };
+  if (caps && bang) return { rate: 1.14, pitch: 1.18, vol: 1, clipRate: 1, clipVol: huge ? 1 : 0.95 };
+  if (caps || bang) return { rate: 1.08, pitch: 1.08, vol: 1, clipRate: 1, clipVol: 0.92 };
+  return { rate: 1.05, pitch: 0.95, vol: 0.9, clipRate: 1, clipVol: 0.85 };
 }
 // ---- pre-recorded clips ----
-const CLIP_DIR = 'voice/george/';
+const CLIP_DIR = 'voice/grant/';
 let clipIdx = null, clipMaxWords = 1, clipLoading = null, voiceBus = null;
 const clipBufs = new Map();
 // the index is tiny (loaded up front); clips themselves load on demand
@@ -331,7 +331,7 @@ function clipPlan(txt) {
       plan.push({ id: clipIdx[w.slice(i, i + hit).join(' ')], gap: 0.03 });
       i += hit;
     }
-    if (plan.length) plan[plan.length - 1].gap = ph.end === ',' ? 0.16 : ph.end ? 0.28 : 0.05;
+    if (plan.length) plan[plan.length - 1].gap = ph.end === ',' ? 0.12 : ph.end ? 0.22 : 0.04;
   }
   return plan.length && missed <= plan.length ? plan : null;
 }
@@ -1712,10 +1712,11 @@ function endBall(result, label, color, sub, keepCam, commLine) {
     dt: ball.swung ? ball.lastDtRaw / SPEED : null }); // dt: ms early (+) / late (-) against the ideal contact point
   const overDone = balls % 6 === 0;
   const inningsDone = (chasing() && score >= target) || wickets >= WICKETS || balls >= OVERS * 6;
-  const nk = batter.b.nick, rb = `${batter.runs} off ${batter.balls}`;
-  const outNote = result === 'RH' ? ` ${nk} retires hurt on ${batter.runs}.`
+  const nk = batter.b.nick;
+  // (worded so names and numbers fall in separate spoken phrases: the voice is pre-recorded per phrase)
+  const outNote = result === 'RH' ? ` ${nk} retires hurt, on ${batter.runs}.`
     : result !== 'W' ? ''
-    : batter.runs > 0 ? pickFresh('dep', [` ${nk} departs for ${rb}.`, ` ${nk} has to go, ${rb} balls.`, ` That's the end of ${nk} — ${rb}.`])
+    : batter.runs > 0 ? pickFresh('dep', [` ${nk} departs, for ${batter.runs}.`, ` ${nk} has to go, out for ${batter.runs}.`, ` That's the end of ${nk}, gone for ${batter.runs}.`])
     : batter.balls === 1 ? ` ${nk} out first ball — a golden duck!`
     : pickFresh('dck', [` ${nk} out for a duck — back in the shed before the kettle boils.`, ` A duck for ${nk} — didn't trouble the scorers!`]);
   let suffix = outNote + milestoneNote;

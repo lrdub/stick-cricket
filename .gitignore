@@ -1,3 +1,4 @@
 tools/voice/node_modules/
 tools/voice/jobs.json
 .voice-samples/
+tools/voice/raw/
