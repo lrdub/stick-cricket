@@ -180,15 +180,129 @@ function pickFresh(key, arr) {
 }
 function commentate(line, done = true) {
   if (!line) return;
+  const prev = comm.text;
+  // continuing the same ball's line (e.g. end-of-ball summary) -> only speak the new tail
+  if (prev && line.startsWith(prev) && line.length > prev.length) voiceSay(line.slice(prev.length), false, true, done);
+  else if (line !== prev) voiceSay(line, true, !done || /!/.test(line), done && /!/.test(line));
   comm = { text: line, shown: 0, age: 0, done };
 }
 function appendCommentary(extra, done = false) {
   if (!extra) return;
-  if (!comm.text) { comm = { text: extra.trim(), shown: 0, age: 0, done }; return; }
+  if (!comm.text) { comm = { text: extra.trim(), shown: 0, age: 0, done }; voiceSay(extra, true, true); return; }
+  voiceSay(extra, false, /!|\b[A-Z]{3,}\b/.test(extra), done);
   if (/[!?.]$/.test(comm.text) && extra.startsWith('.')) extra = extra.slice(1);
   if (/[!?]$/.test(comm.text) && extra.startsWith(',')) extra = ' —' + extra.slice(1);
   comm.text += extra;
   if (done) comm.done = true;
+}
+// ===================== Spoken commentary (Web Speech API) =====================
+// Speaks the progressive text commentary aloud. Only the new part of each line is spoken,
+// stale chunks are dropped so the voice never lags far behind play, and big moments interrupt.
+const TTS = ('speechSynthesis' in window && 'SpeechSynthesisUtterance' in window) ? window.speechSynthesis : null;
+let voiceOn = !!TTS && localStorage.getItem('stickVoice') !== '0';
+let voicePick = null, voiceUnlocked = false, voiceQ = [], voiceCur = null, voiceLineId = 0;
+const VOICE_MAX_WAIT = 2200; // ms a chunk may wait in the queue before it's too stale to say
+function chooseVoice() {
+  if (!TTS) return;
+  const vs = TTS.getVoices().filter(v => /^en/i.test(v.lang));
+  if (!vs.length) return;
+  const score = v => {
+    const lang = v.lang.replace('_', '-').toLowerCase(), nm = v.name.toLowerCase();
+    let s = 0;
+    if (lang === 'en-au') s += 60; else if (lang === 'en-gb') s += 30; else if (lang === 'en-nz') s += 28; else if (lang === 'en-us') s += 10;
+    if (/natural|neural|online|premium|enhanced|google/.test(nm)) s += 25; // higher-quality engines
+    if (/male|james|william|lee|daniel|oliver|george|ryan|arthur|gordon/.test(nm) && !/female/.test(nm)) s += 6;
+    if (/compact|espeak|novelty|whisper|bad news|bells|zarvox|trinoids|albert|jester|organ|bubbles|boing|cellos|superstar|wobble/.test(nm)) s -= 80;
+    if (v.localService) s += 3; // works offline
+    return s;
+  };
+  voicePick = vs.sort((a, b) => score(b) - score(a))[0];
+}
+if (TTS) { chooseVoice(); TTS.addEventListener?.('voiceschanged', chooseVoice); }
+// Mobile browsers only allow speech that starts from a user gesture: prime it on the first tap/key.
+function unlockVoice() {
+  if (!TTS || voiceUnlocked) return;
+  voiceUnlocked = true;
+  try { TTS.cancel(); const u = new SpeechSynthesisUtterance(' '); u.volume = 0; TTS.speak(u); TTS.resume(); } catch (_) {}
+}
+const KEEP_CAPS = /^(LBW|DRS|TV|MCG|SCG)$/;
+function speechText(s) {
+  return s
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '')
+    .replace(/\b[A-Z][A-Z']{1,}\b/g, w => KEEP_CAPS.test(w) ? w : w.toLowerCase()) // CRUNCHED -> crunched (not spelled out)
+    .replace(/\s*—\s*/g, ', ')            // em-dash -> short breath
+    .replace(/\s*•\s*/g, '. ')
+    .replace(/\b1st\b/g, 'first').replace(/\b2nd\b/g, 'second').replace(/\b3rd\b/g, 'third')
+    .replace(/(\d+) for (\d+)/g, '$1 for $2')
+    .replace(/^[\s,.;:!?]+/, '')
+    .replace(/,\s*([!?.])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+// Excitement: shouting (caps) or '!' -> faster & higher; neutral -> measured radio delivery.
+function voiceMood(raw) {
+  const caps = /\b[A-Z]{3,}\b/.test(raw.replace(/\bLBW\b/g, ''));
+  const bang = (raw.match(/!/g) || []).length;
+  if (caps && bang) return { rate: 1.14, pitch: 1.18, vol: 1 };
+  if (caps || bang) return { rate: 1.08, pitch: 1.08, vol: 1 };
+  return { rate: 1.05, pitch: 0.95, vol: 0.9 };
+}
+function voiceStop() {
+  voiceQ = []; voiceCur = null;
+  if (TTS) try { TTS.cancel(); } catch (_) {}
+}
+function voicePump() {
+  if (!TTS || voiceCur || !voiceQ.length) return;
+  const now = performance.now();
+  // drop anything too stale to be worth saying (unless it's the latest chunk of the current line)
+  while (voiceQ.length && now - voiceQ[0].at > VOICE_MAX_WAIT && !voiceQ[0].final) voiceQ.shift();
+  const item = voiceQ.shift();
+  if (!item) return;
+  const txt = speechText(item.raw);
+  if (!txt) return voicePump();
+  const u = new SpeechSynthesisUtterance(txt);
+  if (voicePick) { u.voice = voicePick; u.lang = voicePick.lang; } else u.lang = 'en-AU';
+  const m = voiceMood(item.raw);
+  u.rate = m.rate; u.pitch = m.pitch; u.volume = m.vol;
+  const done = () => { if (voiceCur && voiceCur.u === u) { voiceCur = null; voicePump(); } };
+  u.onend = done; u.onerror = done;
+  voiceCur = { u, line: item.line, urgent: item.urgent, t0: now };
+  try { TTS.speak(u); } catch (_) { voiceCur = null; }
+}
+// newLine: start of a fresh commentary line; urgent: live action that should cut off older talk.
+function voiceSay(raw, newLine, urgent, result = false) {
+  if (!TTS || !voiceOn || !voiceUnlocked || !raw || !raw.trim()) return;
+  if (newLine) {
+    voiceLineId++;
+    voiceQ = [];
+    // over intros are trimmed to their first clause when spoken (the field details stay on screen)
+    if (/^Over \d/.test(raw)) { const cut = raw.indexOf(' — '); if (cut > 20) raw = raw.slice(0, cut) + '.'; }
+    // a new ball's line cuts off older talk that has already run for a while
+    if (voiceCur && (urgent || performance.now() - voiceCur.t0 > 1500)) { const c = voiceCur; voiceCur = null; try { TTS.cancel(); } catch (_) {} c.u.onend = c.u.onerror = null; }
+  } else if (urgent && voiceCur && voiceCur.line !== voiceLineId) {
+    voiceStop();
+  }
+  const last = voiceQ[voiceQ.length - 1];
+  // merge consecutive not-yet-spoken chunks of the same line into one utterance (smoother prosody)
+  const final = result || /That's the innings/.test(raw); // never drop a ball's result or the closing summary
+  if (last && last.line === voiceLineId) { last.raw += raw; last.at = performance.now(); last.urgent = last.urgent || urgent; last.final = last.final || final; }
+  else voiceQ.push({ raw, line: voiceLineId, urgent, final, at: performance.now() });
+  voicePump();
+}
+// Safety net: some engines occasionally never fire onend.
+setInterval(() => {
+  if (!TTS || !voiceCur) return;
+  if (!TTS.speaking && !TTS.pending && performance.now() - voiceCur.t0 > 600) { voiceCur = null; voicePump(); }
+  else if (performance.now() - voiceCur.t0 > 12000) { voiceStop(); }
+}, 400);
+function toggleVoice() {
+  if (!TTS) return;
+  voiceOn = !voiceOn; localStorage.setItem('stickVoice', voiceOn ? '1' : '0');
+  buzz([10]);
+  unlockVoice();
+  if (!voiceOn) voiceStop();
+  else voiceSay('Commentary on.', true, true);
+  say(voiceOn ? 'Voice ON' : 'Voice OFF', '#7fd7ff', '', 900);
 }
 function shotClauseFor(sw, hitAng, kind, b) {
   const shotNm = cricketShotName(sw, hitAng, b);
@@ -355,7 +469,7 @@ const CLOUDS = Array.from({ length: 6 }, (_, i) => ({
 
 // ===================== UI hit rects =====================
 const BLOCK_R = 42;
-const UI = { pause: {}, hint: {}, help: {}, playBtn: {}, helpBtn: {}, hintBtn: {}, hapBtn: {}, closeHelp: {} };
+const UI = { pause: {}, hint: {}, help: {}, playBtn: {}, helpBtn: {}, hintBtn: {}, hapBtn: {}, voiceBtn: {}, voice: {}, closeHelp: {} };
 function padGeom() {
   const r = Math.min(94, W * 0.205);
   return { x: W / 2, y: H - safe.bottom - Math.max(r + 22, H * 0.145), r, blockR: Math.round(r * 0.36) };
@@ -367,6 +481,7 @@ function updateUI() {
   UI.pause = { x: rightX - sz, y: topY, w: sz, h: sz };
   UI.hint = { x: rightX - sz * 2 - 8, y: topY, w: sz, h: sz };
   UI.help = { x: rightX - sz * 3 - 16, y: topY, w: sz, h: sz };
+  UI.voice = TTS ? { x: rightX - sz * 4 - 24, y: topY, w: sz, h: sz } : { x: UI.help.x, y: -999, w: 0, h: 0 };
   const btnW = isPortrait ? Math.min(280, W - 80) : 260;
   const cx = W / 2;
   const playY = isPortrait ? Math.round(H * 0.56) : Math.round(H * 0.55);
@@ -375,6 +490,7 @@ function updateUI() {
   UI.helpBtn = { x: cx - btnW / 2, y: playY + 76, w: pillW, h: 44 };
   UI.hintBtn = { x: cx + 6, y: playY + 76, w: pillW, h: 44 };
   UI.hapBtn = { x: cx - 95, y: playY + 132, w: 190, h: 36 };
+  UI.voiceBtn = { x: cx - 95, y: playY + ('vibrate' in navigator ? 176 : 132), w: 190, h: 36 };
   const cardW = isPortrait ? Math.min(430, W - 36) : Math.min(640, W - 80);
   const cardH = isPortrait ? Math.min(540, H - 100) : Math.min(436, H - 44);
   UI.closeHelp = { x: cx - 90, y: (H + cardH) / 2 - 58, w: 180, h: 44, cardW, cardH };
@@ -406,6 +522,7 @@ function newInnings() {
   seenPigeon = false; seenStreaker = false; streaker = null; duck = null;
   headHitFx = null; bloodPools = []; bloodDrops = []; keeperTake = null;
   comm = { text: '', shown: 0, age: 0, done: true };
+  voiceStop();
   showHelp = false; paused = false;
   state = 'play'; newBall();
 }
@@ -655,6 +772,7 @@ function update(dt) {
   // Ambient sky clouds
   for (const c of CLOUDS) { c.x += c.v * dt / 1000; if (c.x > 1.2) c.x = -0.2; }
   if (msgTimer > 0) msgTimer -= dt;
+  if ((paused || showHelp) && voiceCur) voiceStop();
   if (comm.text) {
     comm.age += dt;
     if (comm.shown < comm.text.length) comm.shown = Math.min(comm.text.length, comm.shown + dt * 0.14);
@@ -2586,7 +2704,7 @@ function drawHUD() {
   if (state === 'menu') return;
   drawShotPad();
   let hoverOpt = null;
-  const overTopUI = mouse.active && (inRect(mouse.x, mouse.y, UI.help) || inRect(mouse.x, mouse.y, UI.hint) || inRect(mouse.x, mouse.y, UI.pause));
+  const overTopUI = mouse.active && (inRect(mouse.x, mouse.y, UI.help) || inRect(mouse.x, mouse.y, UI.voice) || inRect(mouse.x, mouse.y, UI.hint) || inRect(mouse.x, mouse.y, UI.pause));
   // aim help & live mouse hover preview on batsman (landscape only; portrait uses clean bottom Shot Pad!)
   if (!isPortrait && cam === KEEPER_CAM && state === 'play' && phase !== 'dead' && phase !== 'appeal' && phase !== 'headhit') {
     const b = batsmanScreen();
@@ -2636,7 +2754,7 @@ function drawHUD() {
 
   // Scoreboard (safe-area aware, auto-sized for portrait & landscape)
   const sbX = Math.round(safe.left + 8), sbY = Math.round(safe.top + 8);
-  const maxSbW = UI.help.x - sbX - 8;
+  const maxSbW = (TTS ? UI.voice.x : UI.help.x) - sbX - 8;
   const sbW = isPortrait ? Math.max(210, Math.min(275, maxSbW)) : 310;
   const sbH = isPortrait ? 74 : 78;
   ctx.fillStyle = 'rgba(0,0,0,0.68)'; roundRect(sbX, sbY, sbW, sbH, 10); ctx.fill();
@@ -2651,6 +2769,7 @@ function drawHUD() {
   // Top-right HUD buttons: Help (?), Hints, Pause
   drawHelpIconButton();
   drawHintButton();
+  drawVoiceButton();
   drawPauseButton();
   drawCommentary();
   drawHintBox();
@@ -2688,6 +2807,28 @@ function drawHelpIconButton() {
   ctx.font = `bold ${Math.round(b.h * 0.48)}px Arial`;
   ctx.fillStyle = showHelp ? '#000' : '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText('?', b.x + b.w / 2, b.y + b.h / 2 + 1);
+  ctx.textBaseline = 'alphabetic';
+}
+function drawVoiceButton() {
+  if (!TTS) return;
+  const b = UI.voice;
+  ctx.fillStyle = voiceOn ? 'rgba(80,190,255,0.9)' : 'rgba(0,0,0,0.58)'; roundRect(b.x, b.y, b.w, b.h, 9); ctx.fill();
+  const cx = b.x + b.w * 0.4, cy = b.y + b.h * 0.42, s = b.h / 52;
+  ctx.fillStyle = voiceOn ? '#fff' : '#ddd';
+  ctx.beginPath();
+  ctx.moveTo(cx - 9 * s, cy - 4 * s); ctx.lineTo(cx - 4 * s, cy - 4 * s); ctx.lineTo(cx + 3 * s, cy - 10 * s);
+  ctx.lineTo(cx + 3 * s, cy + 10 * s); ctx.lineTo(cx - 4 * s, cy + 4 * s); ctx.lineTo(cx - 9 * s, cy + 4 * s); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 2 * s; ctx.lineCap = 'round';
+  if (voiceOn) {
+    ctx.beginPath(); ctx.arc(cx + 4 * s, cy, 6 * s, -0.8, 0.8); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx + 4 * s, cy, 11 * s, -0.8, 0.8); ctx.stroke();
+  } else {
+    ctx.beginPath(); ctx.moveTo(cx + 7 * s, cy - 5 * s); ctx.lineTo(cx + 15 * s, cy + 5 * s);
+    ctx.moveTo(cx + 15 * s, cy - 5 * s); ctx.lineTo(cx + 7 * s, cy + 5 * s); ctx.stroke();
+  }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `bold ${Math.max(8, Math.round(9.5 * s))}px sans-serif`; ctx.fillStyle = voiceOn ? '#00263a' : '#ddd';
+  ctx.fillText(voiceOn ? 'VOICE ON' : 'VOICE', b.x + b.w / 2, b.y + b.h - 8 * s);
   ctx.textBaseline = 'alphabetic';
 }
 function drawHintButton() {
@@ -2741,7 +2882,7 @@ function drawHelpModal() {
     ['ARROW / WASD COMBOS', '↑ Drive • ↑+→ Cover Drive • → Cut • ↓+→ Late Cut • ↓ Ramp • ↓+← Hook / Glance • ← Pull / Flick • ↑+← On Drive / Clip • Space Block.'],
     ['MOUSE AIM', 'Move your mouse around the batsman to preview any shot, then click as the ball arrives. Click inside the center circle to block.'],
     ['READ THE BALL', 'Drive full balls, pull/hook short ones at you, cut short ones outside off, and ramp pace over the keeper.'],
-    ['MATCH FORMAT', `${OVERS} overs (swing, spin, express pace under lights!) • ${WICKETS} wickets. H = Hints, P = Pause.`]
+    ['MATCH FORMAT', `${OVERS} overs (swing, spin, express pace under lights!) • ${WICKETS} wickets. H = Hints, V = Voice, P = Pause.`]
   ];
   let cy = y + 72;
   const maxTextW = cardW - 44;
@@ -2770,7 +2911,7 @@ function drawOverlay() {
   if (paused && state === 'play') {
     text('PAUSED', W / 2, H * 0.42, 50);
     text('Tap anywhere to resume', W / 2, H * 0.52, 22, '#ffe066');
-    drawHelpIconButton(); drawHintButton();
+    drawHelpIconButton(); drawHintButton(); drawVoiceButton();
   } else if (state === 'menu') {
     const ty = isPortrait ? H * 0.25 : H * 0.24;
     text('STICK CRICKET', W / 2, ty, isPortrait ? 44 : 58, '#ffe066');
@@ -2785,6 +2926,7 @@ function drawOverlay() {
     if ('vibrate' in navigator) {
       drawButton(UI.hapBtn, haptics ? 'HAPTICS: ON' : 'HAPTICS: OFF', 'rgba(255,255,255,0.1)', '#ddd', 13);
     }
+    if (TTS) drawButton(UI.voiceBtn, voiceOn ? 'COMMENTARY VOICE: ON' : 'COMMENTARY VOICE: OFF', voiceOn ? 'rgba(80,190,255,0.35)' : 'rgba(255,255,255,0.1)', '#fff', 13);
   } else if (state === 'over') {
     const oy = isPortrait ? H * 0.27 : H * 0.28;
     text('INNINGS OVER', W / 2, oy, isPortrait ? 42 : 54);
@@ -2854,6 +2996,7 @@ function aimFromPoint(x, y) {
 
 function handlePointerDown(e) {
   e.preventDefault();
+  unlockVoice();
   const { x, y } = toLogical(e.clientX, e.clientY);
   if (showHelp) {
     if (inRect(x, y, UI.closeHelp, 12) || Math.abs(x - W / 2) > UI.closeHelp.cardW / 2 || Math.abs(y - H / 2) > UI.closeHelp.cardH / 2) {
@@ -2865,11 +3008,13 @@ function handlePointerDown(e) {
     if (inRect(x, y, UI.helpBtn)) { showHelp = true; buzz([8]); return; }
     if (inRect(x, y, UI.hintBtn)) { toggleHints(); return; }
     if (state === 'menu' && 'vibrate' in navigator && inRect(x, y, UI.hapBtn)) { toggleHaptics(); return; }
+    if (state === 'menu' && TTS && inRect(x, y, UI.voiceBtn)) { toggleVoice(); return; }
     if (inRect(x, y, UI.playBtn, 14)) { buzz([15]); newInnings(); return; }
     return;
   }
   if (inRect(x, y, UI.help)) { showHelp = true; buzz([8]); return; }
   if (inRect(x, y, UI.hint)) { toggleHints(); return; }
+  if (inRect(x, y, UI.voice)) { toggleVoice(); return; }
   if (inRect(x, y, UI.pause)) { paused = !paused; buzz([8]); return; }
   if (paused) { paused = false; return; }
   if (cam !== KEEPER_CAM) return;
@@ -2952,6 +3097,8 @@ function flushKeyChord(useCurrentZ = false) {
 
 addEventListener('keydown', e => {
   if (e.repeat) return;
+  unlockVoice();
+  if (e.code === 'KeyV') { toggleVoice(); return; }
   if (showHelp && (e.code === 'Escape' || e.code === 'Space' || e.code === 'Enter')) { showHelp = false; return; }
   if (state !== 'play' && (e.code === 'Space' || e.code === 'Enter')) return newInnings();
   if (e.code === 'KeyH') { toggleHints(); return; }
