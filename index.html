@@ -107,6 +107,23 @@ const FIELDS = {
          ['Point', 17, -3], ['Cover', 15, -15], ['Mid-off', 6, -31], ['Mid-on', -6, -31], ['Midwicket', -15, -14], ['Square leg', -18, -1]]
 };
 const TOL = [0.88, 0.8, 0.62]; // timing windows shrink each over
+// Invented batters (all right-handed). The trait scales the timing window and how hard/high the ball goes.
+const TRAITS = {
+  slogger: { label: 'SLOGGER', tol: 0.84, power: 1.1, loft: 1.08 },     // bigger hits, tighter timing
+  blocker: { label: 'BLOCKER', tol: 1.22, power: 0.88, loft: 0.62 },    // wider window, rarely clears the rope
+  allrounder: { label: 'ALL-ROUNDER', tol: 1, power: 1, loft: 1 }
+};
+const BATTERS = [
+  { name: 'Barry Wollop', nick: 'Biff', style: 'Clears the front leg and aims for the car park.', trait: 'slogger' },
+  { name: 'Nigel Pemberton', nick: 'The Wall', style: "Hasn't played a shot in anger since 2009.", trait: 'blocker' },
+  { name: 'Dev Rao', nick: 'Dazzler', style: 'Wristy and unflappable, with a cover drive like silk.', trait: 'allrounder' },
+  { name: 'Kev Brannigan', nick: 'Tank', style: 'Built like a beer fridge, swings like a barn door.', trait: 'slogger' },
+  { name: 'Archie Fotheringham', nick: 'Limpet', style: 'Leaves everything, then leaves some more.', trait: 'blocker' },
+  { name: 'Tommo Thompson', nick: 'Two-Speed', style: 'Nudges for an over, then goes berserk.', trait: 'allrounder' },
+  { name: 'Sanjay Pillai', nick: 'Sixy', style: 'Every ball is a free hit in his head.', trait: 'slogger' },
+  { name: 'Hamish McLeod', nick: 'Hammy', style: 'Plays it straight and talks a big game.', trait: 'allrounder' }
+];
+const batShort = b => b.nick + ' ' + b.name.split(' ').slice(-1)[0]; // "Biff Wollop"
 
 function P(x, y, z, c = cam) {
   const vx = x - c.x, vy = y - c.y, vz = z - c.z, s = Math.sin(c.th), co = Math.cos(c.th);
@@ -131,6 +148,7 @@ let umpire = { pose: 'idle', t: 0 };
 let bubbles = [], pigeon = null, streaker = null, duck = null;
 let headHitFx = null, bloodPools = [], bloodDrops = [], keeperTake = null, dropCount = 0;
 let comm = { text: '', shown: 0, age: 0, done: true };
+let batDeck = [], batter = null, card = [], batBanner = null; // current batter, innings scorecard, "new batter" banner
 let sixStreak = 0, bowlerEmote = null, batEmote = null, milestones = {}, seenPigeon = false, seenStreaker = false;
 let drag = null, mouse = { x: 0, y: 0, active: false };
 const heldDirs = new Set();
@@ -469,7 +487,8 @@ const CLOUDS = Array.from({ length: 6 }, (_, i) => ({
 
 // ===================== UI hit rects =====================
 const BLOCK_R = 42;
-const UI = { pause: {}, hint: {}, help: {}, playBtn: {}, helpBtn: {}, hintBtn: {}, hapBtn: {}, voiceBtn: {}, voice: {}, closeHelp: {} };
+const UI = { pause: {}, hint: {}, help: {}, playBtn: {}, helpBtn: {}, hintBtn: {}, hapBtn: {}, voiceBtn: {}, voice: {}, closeHelp: {},
+  againBtn: {}, menuBtn: {}, oHelpBtn: {}, oHintBtn: {}, ov: {} };
 function padGeom() {
   const r = Math.min(94, W * 0.205);
   return { x: W / 2, y: H - safe.bottom - Math.max(r + 22, H * 0.145), r, blockR: Math.round(r * 0.36) };
@@ -494,6 +513,29 @@ function updateUI() {
   const cardW = isPortrait ? Math.min(430, W - 36) : Math.min(640, W - 80);
   const cardH = isPortrait ? Math.min(540, H - 100) : Math.min(436, H - 44);
   UI.closeHelp = { x: cx - 90, y: (H + cardH) / 2 - 58, w: 180, h: 44, cardW, cardH };
+  // Innings-over screen: title, scorecard panel, stats panel, buttons along the bottom
+  if (isPortrait) {
+    const bw = Math.min(330, W - 48), bottom = H - safe.bottom - 16, pw = (bw - 16) / 3, x0 = cx - bw / 2;
+    UI.menuBtn = { x: x0, y: bottom - 42, w: pw, h: 42 };
+    UI.oHelpBtn = { x: x0 + pw + 8, y: bottom - 42, w: pw, h: 42 };
+    UI.oHintBtn = { x: x0 + 2 * (pw + 8), y: bottom - 42, w: pw, h: 42 };
+    UI.againBtn = { x: x0, y: bottom - 42 - 12 - 56, w: bw, h: 56 };
+    const top = safe.top + 108, avail = UI.againBtn.y - 14 - top;
+    const cardH = Math.min(176, Math.round(avail * 0.48)), statsH = Math.min(300, avail - cardH - 10);
+    const off = Math.round((avail - cardH - 10 - statsH) / 3), pX = safe.left + 14, pW = W - safe.left - safe.right - 28;
+    UI.ov = { titleY: safe.top + 50 + off, subY: safe.top + 84 + off,
+      card: { x: pX, y: top + off, w: pW, h: cardH }, stats: { x: pX, y: top + off * 2 + cardH + 10, w: pW, h: statsH } };
+  } else {
+    const bottom = H - safe.bottom - 14, aw = 210, pw = 110, total = aw + 3 * pw + 30, x0 = cx - total / 2;
+    UI.againBtn = { x: x0, y: bottom - 50, w: aw, h: 50 };
+    UI.menuBtn = { x: x0 + aw + 10, y: bottom - 47, w: pw, h: 44 };
+    UI.oHelpBtn = { x: x0 + aw + pw + 20, y: bottom - 47, w: pw, h: 44 };
+    UI.oHintBtn = { x: x0 + aw + 2 * pw + 30, y: bottom - 47, w: pw, h: 44 };
+    const top = safe.top + 94, h = UI.againBtn.y - 12 - top;
+    const pW = Math.min(380, (W - safe.left - safe.right - 56) / 2);
+    UI.ov = { titleY: safe.top + 44, subY: safe.top + 76,
+      card: { x: cx - pW - 8, y: top, w: pW, h }, stats: { x: cx + 8, y: top, w: pW, h } };
+  }
 }
 function inRect(x, y, r, pad = 4) { return x >= r.x - pad && x <= r.x + r.w + pad && y >= r.y - pad && y <= r.y + r.h + pad; }
 
@@ -514,6 +556,20 @@ function setupPreview() {
   ball = { active: false, done: false, x: -0.6, y: 2.2, z: -19.3, bounceZ: -5, bounceX: 0, endX: 0, endY: 0.5, len: 'GOOD', bounced: false, over: 0 };
 }
 
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+// Next batter from a shuffled deck: no repeats until the pool runs out (the deck carries over between innings).
+function nextBatter() {
+  const used = new Set(card.map(c => c.b));
+  if (!batDeck.length) batDeck = shuffle(BATTERS.filter(b => !used.has(b)));
+  if (!batDeck.length) batDeck = shuffle(BATTERS.filter(b => !batter || b !== batter.b)); // whole pool used this innings
+  const b = batDeck.pop();
+  batter = { b, runs: 0, balls: 0, fours: 0, sixes: 0, how: null };
+  card.push(batter);
+  milestones = {};
+  batBanner = { t: 2300, b, opener: card.length === 1 };
+}
+function batTrait() { return TRAITS[batter ? batter.b.trait : 'allrounder']; }
+
 function newInnings() {
   score = 0; wickets = 0; balls = 0; thisOver = [];
   bowlerOf = [PACE1, SPINNERS[Math.floor(Math.random() * 2)], PACE2];
@@ -524,6 +580,7 @@ function newInnings() {
   comm = { text: '', shown: 0, age: 0, done: true };
   voiceStop();
   showHelp = false; paused = false;
+  card = []; batter = null; nextBatter();
   state = 'play'; newBall();
 }
 
@@ -650,7 +707,8 @@ function shotHint(opt) {
 // called on tap/swipe/keys: { block: true } or { ang, leadMs? }
 function swingAt(opt) {
   if (state !== 'play' || paused || showHelp || swing || phase === 'hit' || phase === 'dead' || phase === 'appeal' || phase === 'headhit') return;
-  const tol = TOL[Math.floor(balls / 6)];
+  const tr = batTrait();
+  const tol = TOL[Math.floor(balls / 6)] * tr.tol;
   swing = { t: 0, type: opt.block ? 'block' : shotType(opt.ang), ang: opt.ang };
   if (!ball.active) { buzz([6]); return; } // practice swing during run-up (resets cleanly)
   ball.swung = true;
@@ -697,6 +755,7 @@ function swingAt(opt) {
     else if (err < 110 * tol) { kind = q === 2 ? 'skied' : 'ok'; [h, vy] = q === 2 ? [0.013, rand(0.011, 0.014)] : [rand(0.015, 0.021), 0.0015]; }
     else { kind = 'edge'; ang = opt.ang >= 0 ? rand(2.35, 3.12) : rand(-3.05, -2.55); h = rand(0.012, 0.021); vy = bowler.bw.kind === 'pace' ? rand(-0.0018, 0.0042) : rand(-0.002, 0.003); }
     swing.q = q;
+    if (kind === 'loft' || kind === 'strong' || kind === 'ok' || kind === 'ramp') { h *= tr.power; if (kind === 'loft' || kind === 'ramp') vy *= tr.loft; }
   }
   hb = { x: hx, y: hy, z: hz, vx: Math.sin(ang) * h, vz: -Math.cos(ang) * h, vy, ang, bounced: false, held: null, kind, t: 0, fielder: null, fielderRef: null, dropNote: null, shotAdded: false, fieldAdded: false, shotClause: shotClauseFor(swing, ang, kind, ball) };
   ball.active = false; ball.done = true;
@@ -778,6 +837,7 @@ function update(dt) {
     if (comm.shown < comm.text.length) comm.shown = Math.min(comm.text.length, comm.shown + dt * 0.14);
   }
   if (banner && (banner.t -= dt) <= 0) banner = null;
+  if (batBanner && (batBanner.t -= dt) <= 0) batBanner = null;
   if (aimFx) aimFx.t -= dt;
   if (crowdCheer > 0) crowdCheer -= dt;
   if (shake.t > 0) shake.t = Math.max(0, shake.t - dt);
@@ -863,7 +923,7 @@ function update(dt) {
 
   if (phase === 'runup') {
     bowler.t += dt;
-    const waitForBanner = banner && banner.t >= 900;
+    const waitForBanner = (banner && banner.t >= 900) || (batBanner && batBanner.t >= 1000);
     const waitForStreaker = streaker && Math.abs(streaker.x) < 15;
     if (!waitForBanner && !waitForStreaker) bowler.z += (bowler.bw.kind === 'spin' ? 0.0045 : 0.0075) * dt;
     if (bowler.z >= -19.9) { phase = 'delivery'; bowler.released = true; bowler.t = 0; ball.active = true; hint = null; swing = null; }
@@ -1467,10 +1527,11 @@ function endBall(result, label, color, sub, keepCam, commLine) {
   }
   phase = 'dead'; ball.done = true;
   balls++;
-  const prevScore = score;
+  batter.balls++;
   let milestoneNote = '';
   if (result === 'W') {
     wickets++; sixStreak = 0;
+    batter.how = howOut(label);
     if (!headHitFx) bowlerEmote = { type: 'airplane', t: 0 };
     if (score === 0) {
       sub = headHitFx ? 'Hit in the head • OUT FOR A DUCK! 🦆' : 'OUT FOR A DUCK! 🦆';
@@ -1479,15 +1540,20 @@ function endBall(result, label, color, sub, keepCam, commLine) {
     }
   } else if (result === 'RH') {
     sixStreak = 0;
+    batter.how = 'retired hurt';
   } else {
     score += result;
+    const prevRuns = batter.runs;
+    batter.runs += result;
+    if (result === 4) batter.fours++;
+    if (result === 6) batter.sixes++;
     sixStreak = result === 6 ? sixStreak + 1 : 0;
-    // Milestone bat raise (25 / 50)
+    // Personal milestone bat raise (25 / 50 / 75)
     for (const m of [25, 50, 75]) {
-      if (prevScore < m && score >= m && !milestones[m]) {
+      if (prevRuns < m && batter.runs >= m && !milestones[m]) {
         milestones[m] = true;
         batEmote = { type: 'raise', m, t: 0 };
-        sub = (sub ? sub + ' • ' : '') + (m === 50 ? 'FIFTY! RAISE THE BAT!' : `${m} UP! 👏`);
+        sub = (sub ? sub + ' • ' : '') + (m === 50 ? `FIFTY FOR ${batter.b.nick.toUpperCase()}! RAISE THE BAT!` : `${m} for ${batter.b.nick}! 👏`);
         milestoneNote = m === 50 ? ' Raises the bat for a fine fifty.' : ` Brings up ${m}.`;
         burst(W / 2, H * 0.42, '#ffe066', 40);
       }
@@ -1520,9 +1586,20 @@ function endBall(result, label, color, sub, keepCam, commLine) {
   after(delay, () => {
     if (inningsDone) {
       state = 'over';
+      if (!batter.how) batter.how = 'not out';
       if (score > best) { best = score; localStorage.setItem('stickBest', best); }
-    } else newBall();
+    } else {
+      if (result === 'W' || result === 'RH') nextBatter(); // retirements bring in a new batter but are not wickets
+      newBall();
+    }
   });
+}
+function howOut(label) {
+  if (/BOWLED/.test(label)) return 'bowled';
+  if (/LBW/.test(label)) return 'lbw';
+  if (/HIT WICKET/.test(label)) return 'hit wicket';
+  if (hb && hb.caughtBy) return hb.caughtBy.role === 'keeper' ? 'c keeper' : 'c ' + hb.caughtBy.name.toLowerCase();
+  return 'out';
 }
 
 function burst(x, y, color, count = 30, g = 0.0008) {
@@ -2436,9 +2513,14 @@ function roundRect(x, y, w, h, r) {
   ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
   ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
 }
-function text(t, x, y, size, color = '#fff', align = 'center', stroke = true) {
+function text(t, x, y, size, color = '#fff', align = 'center', stroke = true, maxW) {
   ctx.font = `bold ${size}px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif`;
   ctx.textAlign = align;
+  if (maxW) {
+    if (stroke) { ctx.lineWidth = Math.max(3, size / 7); ctx.strokeStyle = '#000'; ctx.strokeText(t, x, y, maxW); }
+    ctx.fillStyle = color; ctx.fillText(t, x, y, maxW);
+    return;
+  }
   if (stroke) { ctx.lineWidth = Math.max(3, size / 7); ctx.strokeStyle = '#000'; ctx.strokeText(t, x, y); }
   ctx.fillStyle = color; ctx.fillText(t, x, y);
 }
@@ -2576,7 +2658,7 @@ function drawCommentary() {
   const lineH = isPortrait ? 15.5 : 17;
   const boxH = fullLines.length * lineH + 12;
   const bx = Math.round((W - boxW) / 2);
-  const by = isPortrait ? Math.round(safe.top + 88) : Math.round(H - safe.bottom - boxH - 8);
+  const by = isPortrait ? Math.round(safe.top + 106) : Math.round(H - safe.bottom - boxH - 8);
 
   // Subtle dark broadcast caption bar with warm gold left accent
   ctx.fillStyle = 'rgba(10, 16, 13, 0.72)';
@@ -2701,7 +2783,7 @@ function drawAimLabel(x, y, label, bright = true) {
 }
 
 function drawHUD() {
-  if (state === 'menu') return;
+  if (state === 'menu' || state === 'over') return;
   drawShotPad();
   let hoverOpt = null;
   const overTopUI = mouse.active && (inRect(mouse.x, mouse.y, UI.help) || inRect(mouse.x, mouse.y, UI.voice) || inRect(mouse.x, mouse.y, UI.hint) || inRect(mouse.x, mouse.y, UI.pause));
@@ -2756,7 +2838,7 @@ function drawHUD() {
   const sbX = Math.round(safe.left + 8), sbY = Math.round(safe.top + 8);
   const maxSbW = (TTS ? UI.voice.x : UI.help.x) - sbX - 8;
   const sbW = isPortrait ? Math.max(210, Math.min(275, maxSbW)) : 310;
-  const sbH = isPortrait ? 74 : 78;
+  const sbH = isPortrait ? 92 : 96;
   ctx.fillStyle = 'rgba(0,0,0,0.68)'; roundRect(sbX, sbY, sbW, sbH, 10); ctx.fill();
   text(`${score}/${wickets}`, sbX + 12, sbY + 32, isPortrait ? 24 : 28, '#fff', 'left', false);
   ctx.font = `${isPortrait ? 13 : 15}px Arial`; ctx.fillStyle = '#fff'; ctx.textAlign = 'left';
@@ -2764,6 +2846,12 @@ function drawHUD() {
   ctx.fillText(`Ov ${Math.floor(balls / 6)}.${balls % 6}/${OVERS} • Best ${best}`, col2, sbY + 23, sbW - (col2 - sbX) - 8);
   const bw = bowler && bowler.bw;
   if (bw) { ctx.fillStyle = '#ffe066'; ctx.fillText(`${bw.name} (${bw.type.toLowerCase()})`, col2, sbY + 42, sbW - (col2 - sbX) - 8); }
+  if (batter) {
+    const bt = `${batShort(batter.b)} ${batter.runs}* (${batter.balls})`, lbl = ' • ' + TRAITS[batter.b.trait].label;
+    const avail = sbW - 22, bwid = ctx.measureText(bt).width;
+    ctx.fillStyle = '#fff'; ctx.fillText(bt, sbX + 12, sbY + 62, avail);
+    if (bwid + 40 < avail) { ctx.fillStyle = '#7fd7ff'; ctx.fillText(lbl, sbX + 12 + bwid, sbY + 62, avail - bwid); }
+  }
   ctx.fillStyle = '#ddd'; ctx.fillText('Over: ' + thisOver.map(b => b === 0 ? '•' : b).join(' '), sbX + 12, sbY + sbH - 11, sbW - 22);
 
   // Top-right HUD buttons: Help (?), Hints, Pause
@@ -2784,6 +2872,18 @@ function drawHUD() {
     text(`OVER ${banner.over} of ${OVERS}`, W / 2, by + 32, isPortrait ? 22 : 26, '#ffe066');
     text(`${banner.bw.name}: ${banner.bw.type}`, W / 2, by + 64, isPortrait ? 17 : 22);
     if (banner.dusk) text('DEATH OVER • UNDER LIGHTS', W / 2, by + 88, 13, '#ffb37b', 'center', false);
+    ctx.globalAlpha = 1;
+  }
+  if (batBanner) {
+    const b = batBanner.b, bwBox = Math.min(440, W - 36);
+    let by = isPortrait ? H * 0.28 : 145;
+    if (banner) by += (banner.dusk ? 102 : 86) + 8;
+    ctx.globalAlpha = Math.min(1, batBanner.t / 300);
+    ctx.fillStyle = 'rgba(0,30,50,0.78)'; roundRect(W / 2 - bwBox / 2, by, bwBox, 74, 12); ctx.fill();
+    text(batBanner.opener ? 'OPENING BATTER' : 'NEW BATTER', W / 2, by + 19, 12, '#7fd7ff', 'center', false);
+    const parts = b.name.split(' ');
+    text(`${parts[0]} "${b.nick}" ${parts.slice(1).join(' ')}`, W / 2, by + 44, isPortrait ? 19 : 22, '#fff', 'center', true, bwBox - 20);
+    text(`${TRAITS[b.trait].label} • ${b.style}`, W / 2, by + 64, 12, '#cfe3ee', 'center', false, bwBox - 20);
     ctx.globalAlpha = 1;
   }
   if (msgTimer > 0 && msg) {
@@ -2851,7 +2951,7 @@ function drawHintBox() {
   const w = Math.min(maxW, Math.max(...hint.lines.map(l => ctx.measureText(l[0]).width)) + 24);
   const bx = isPortrait ? (W - w) / 2 : safe.left + 10;
   const padTop = isPortrait ? padGeom().y - padGeom().r - 68 : H - safe.bottom - 108;
-  const by = Math.max(safe.top + 138, padTop);
+  const by = Math.max(safe.top + 156, padTop);
   ctx.fillStyle = 'rgba(0,0,0,0.72)'; roundRect(bx, by, w, 54, 8); ctx.fill();
   ctx.textAlign = 'left';
   hint.lines.forEach((l, i) => { ctx.fillStyle = l[1]; ctx.fillText(l[0], bx + 12, by + 22 + i * 22, w - 24); });
@@ -2928,14 +3028,53 @@ function drawOverlay() {
     }
     if (TTS) drawButton(UI.voiceBtn, voiceOn ? 'COMMENTARY VOICE: ON' : 'COMMENTARY VOICE: OFF', voiceOn ? 'rgba(80,190,255,0.35)' : 'rgba(255,255,255,0.1)', '#fff', 13);
   } else if (state === 'over') {
-    const oy = isPortrait ? H * 0.27 : H * 0.28;
-    text('INNINGS OVER', W / 2, oy, isPortrait ? 42 : 54);
-    text(`You scored ${score}/${wickets} off ${balls} balls`, W / 2, oy + 56, isPortrait ? 24 : 30);
-    text(score >= best && score > 0 ? '🏆 New best score!' : `Best: ${best}`, W / 2, oy + 100, isPortrait ? 22 : 26, '#ffe066');
-    drawButton(UI.playBtn, 'PLAY AGAIN', '#2e9b4b', '#fff', 24);
-    drawButton(UI.helpBtn, '? HOW TO PLAY', 'rgba(255,255,255,0.15)', '#fff', 14);
-    drawButton(UI.hintBtn, hints ? 'HINTS: ON' : 'HINTS: OFF', hints ? '#e0b800' : 'rgba(255,255,255,0.15)', hints ? '#111' : '#fff', 14);
+    drawInningsOver();
   }
+}
+
+function drawInningsOver() {
+  const ov = UI.ov;
+  ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(0, 0, W, H); // a touch darker than other overlays
+  text('INNINGS OVER', W / 2, ov.titleY, isPortrait ? 34 : 38);
+  const bestTxt = score >= best && score > 0 ? '🏆 New best score!' : `Best: ${best}`;
+  text(`${score}/${wickets} off ${balls} balls • ${bestTxt}`, W / 2, ov.subY, isPortrait ? 17 : 20, '#ffe066', 'center', true, W - 30);
+  drawScorecard(ov.card);
+  drawButton(UI.againBtn, 'PLAY AGAIN', '#2e9b4b', '#fff', isPortrait ? 22 : 21);
+  drawButton(UI.menuBtn, 'MENU', 'rgba(255,255,255,0.15)', '#fff', 14);
+  drawButton(UI.oHelpBtn, '? HELP', 'rgba(255,255,255,0.15)', '#fff', 14);
+  drawButton(UI.oHintBtn, hints ? 'HINTS: ON' : 'HINTS: OFF', hints ? '#e0b800' : 'rgba(255,255,255,0.15)', hints ? '#111' : '#fff', 13);
+}
+
+function drawScorecard(r) {
+  ctx.fillStyle = 'rgba(12,24,16,0.88)'; roundRect(r.x, r.y, r.w, r.h, 12); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,224,102,0.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+  const fs = isPortrait ? 13 : 14, rowH = isPortrait ? 19 : 21, pad = 12;
+  r = { ...r, h: Math.min(r.h, 66 + Math.max(4, card.length) * rowH) }; // shrink to fit the rows
+  const nameX = r.x + pad, howX = r.x + Math.round(r.w * 0.42);
+  const cols = [['R', r.x + r.w - 112], ['B', r.x + r.w - 80], ['4s', r.x + r.w - 46], ['6s', r.x + r.w - pad]];
+  text('SCORECARD', nameX, r.y + 22, 12, '#ffe066', 'left', false);
+  ctx.font = `bold 11px Arial`; ctx.fillStyle = '#9fb8a6'; ctx.textAlign = 'right';
+  for (const [h, x] of cols) ctx.fillText(h, x, r.y + 22);
+  ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(r.x + pad, r.y + 30, r.w - pad * 2, 1);
+  const maxRows = Math.max(1, Math.floor((r.h - 66) / rowH));
+  const rows = card.length > maxRows ? card.slice(card.length - maxRows) : card;
+  let y = r.y + 30 + rowH - 4;
+  for (const c of rows) {
+    const notOut = c.how === 'not out';
+    ctx.textAlign = 'left'; ctx.font = `bold ${fs}px Arial`; ctx.fillStyle = notOut ? '#fff' : '#dfe8e2';
+    ctx.fillText(batShort(c.b) + (notOut ? '*' : ''), nameX, y, howX - nameX - 8);
+    ctx.font = `${fs - 1}px Arial`; ctx.fillStyle = c.how === 'retired hurt' ? '#ffb07a' : notOut ? '#9fe0a8' : '#aab8ae';
+    ctx.fillText(c.how || 'not out', howX, y, cols[0][1] - howX - 30);
+    ctx.textAlign = 'right';
+    const vals = [c.runs, c.balls, c.fours, c.sixes];
+    vals.forEach((v, i) => { ctx.font = `${i === 0 ? 'bold ' : ''}${fs}px Arial`; ctx.fillStyle = i === 0 ? '#fff' : '#cfd8d2'; ctx.fillText(String(v), cols[i][1], y); });
+    y += rowH;
+  }
+  ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(r.x + pad, r.y + r.h - 32, r.w - pad * 2, 1);
+  ctx.textAlign = 'left'; ctx.font = `bold ${fs}px Arial`; ctx.fillStyle = '#fff';
+  ctx.fillText(`TOTAL  ${score}/${wickets}`, nameX, r.y + r.h - 12);
+  ctx.textAlign = 'right'; ctx.font = `${fs - 1}px Arial`; ctx.fillStyle = '#cfd8d2';
+  ctx.fillText(`${Math.floor(balls / 6)}.${balls % 6} overs`, r.x + r.w - pad, r.y + r.h - 12);
 }
 
 function draw() {
@@ -3004,11 +3143,18 @@ function handlePointerDown(e) {
     }
     return;
   }
-  if (state === 'menu' || state === 'over') {
+  if (state === 'over') {
+    if (inRect(x, y, UI.againBtn, 10)) { buzz([15]); newInnings(); return; }
+    if (inRect(x, y, UI.menuBtn)) { buzz([8]); state = 'menu'; return; }
+    if (inRect(x, y, UI.oHelpBtn)) { showHelp = true; buzz([8]); return; }
+    if (inRect(x, y, UI.oHintBtn)) { toggleHints(); return; }
+    return;
+  }
+  if (state === 'menu') {
     if (inRect(x, y, UI.helpBtn)) { showHelp = true; buzz([8]); return; }
     if (inRect(x, y, UI.hintBtn)) { toggleHints(); return; }
-    if (state === 'menu' && 'vibrate' in navigator && inRect(x, y, UI.hapBtn)) { toggleHaptics(); return; }
-    if (state === 'menu' && TTS && inRect(x, y, UI.voiceBtn)) { toggleVoice(); return; }
+    if ('vibrate' in navigator && inRect(x, y, UI.hapBtn)) { toggleHaptics(); return; }
+    if (TTS && inRect(x, y, UI.voiceBtn)) { toggleVoice(); return; }
     if (inRect(x, y, UI.playBtn, 14)) { buzz([15]); newInnings(); return; }
     return;
   }
