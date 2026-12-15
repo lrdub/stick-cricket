@@ -137,6 +137,7 @@ function setSky(tx, tz) { const D = SKY_D; sky.x = tx; sky.y = D * Math.sin(sky.
 // ===================== state =====================
 let hints = localStorage.getItem('stickHints') === '1', hint = null;
 let haptics = localStorage.getItem('stickHaptics') !== '0';
+let overAt = 0; // when the innings-over screen appeared (Space/Enter ignored briefly)
 let state = 'menu', paused = false, showHelp = false, best = +(localStorage.getItem('stickBest') || 0);
 let score = 0, wickets = 0, balls = 0, thisOver = [], bowlerOf = [], bowler, ball, swing, hb, fielders, runners, phase, phaseT, timers = [];
 let msg = '', msg2 = '', msgColor = '#fff', msgTimer = 0, banner = null, aimFx = null, particles = [], stumpsHit = null, lastResult = null;
@@ -1132,8 +1133,9 @@ function lbw() {
   ball.active = false;
   phase = 'appeal'; phaseT = 0;
   const ex = ball.endX, ey = ball.endY;
+  const ip = ballPos(PAD_Z); // impact point at the pad crossing (the ball may have travelled on a little this frame)
   const pitchOutLeg = ball.bounceX < -STUMP_HALF;
-  const impactOutOff = ball.swung && ball.x > STUMP_HALF;
+  const impactOutOff = ball.swung && ip.x > STUMP_HALF;
   const wouldHit = Math.abs(ex) < STUMP_HALF && ey < STUMP_H;
   let why = null;
   if (pitchOutLeg) why = 'Pitched outside leg';
@@ -1150,7 +1152,7 @@ function lbw() {
   hawkEye = {
     t: 0, dur: 950, resolved: false, isOut: !why, why,
     pitch: { x: ball.bounceX, y: 0.04, z: ball.bounceZ },
-    impact: { x: ball.x, y: ball.y, z: ball.z },
+    impact: { x: ip.x, y: ip.y, z: PAD_Z },
     stumps: { x: ex, y: Math.max(0.04, ey), z: 0 },
     pts,
     pills: [
@@ -1533,8 +1535,9 @@ function endBall(result, label, color, sub, keepCam, commLine) {
     wickets++; sixStreak = 0;
     batter.how = howOut(label);
     if (!headHitFx) bowlerEmote = { type: 'airplane', t: 0 };
-    if (score === 0) {
-      sub = headHitFx ? 'Hit in the head • OUT FOR A DUCK! 🦆' : 'OUT FOR A DUCK! 🦆';
+    if (batter.runs === 0) {
+      const dk = batter.balls === 1 ? 'OUT FOR A GOLDEN DUCK! 🦆' : 'OUT FOR A DUCK! 🦆';
+      sub = headHitFx ? 'Hit in the head • ' + dk : dk;
       duck = { x: -2.2, z: -2.4, t: 0 };
       quip('QUACK!', -1.2, 0.7, -2.4, 1500, '#fff7aa', '#530');
     }
@@ -1562,7 +1565,7 @@ function endBall(result, label, color, sub, keepCam, commLine) {
   thisOver.push(result); lastResult = result;
   const overDone = balls % 6 === 0;
   const inningsDone = wickets >= WICKETS || balls >= OVERS * 6;
-  const duckNote = (result === 'W' && score === 0)
+  const duckNote = (result === 'W' && batter.runs === 0)
     ? pickFresh('dck', [' Out for a duck — back in the shed before the kettle boils.', ' Out for a duck — didn\'t trouble the scorers!'])
     : '';
   let suffix = duckNote + milestoneNote;
@@ -1585,7 +1588,7 @@ function endBall(result, label, color, sub, keepCam, commLine) {
   const delay = headHitFx ? 2600 : overDone ? 2150 : hawkEye ? 1750 : keepCam ? 1650 : 1450;
   after(delay, () => {
     if (inningsDone) {
-      state = 'over';
+      state = 'over'; overAt = performance.now();
       if (!batter.how) batter.how = 'not out';
       if (score > best) { best = score; localStorage.setItem('stickBest', best); }
     } else {
@@ -3246,7 +3249,11 @@ addEventListener('keydown', e => {
   unlockVoice();
   if (e.code === 'KeyV') { toggleVoice(); return; }
   if (showHelp && (e.code === 'Escape' || e.code === 'Space' || e.code === 'Enter')) { showHelp = false; return; }
-  if (state !== 'play' && (e.code === 'Space' || e.code === 'Enter')) return newInnings();
+  if (state !== 'play' && (e.code === 'Space' || e.code === 'Enter')) {
+    e.preventDefault();
+    if (state === 'over' && performance.now() - overAt < 1000) return; // don't skip the score screen by accident
+    return newInnings();
+  }
   if (e.code === 'KeyH') { toggleHints(); return; }
   if (e.code === 'KeyP' || e.code === 'Escape') { if (state === 'play') { paused = !paused; keyChord = null; } return; }
   if (e.code === 'Space') {
