@@ -227,11 +227,16 @@ function appendCommentary(extra, done = false) {
   comm.text += extra;
   if (done) comm.done = true;
 }
-// ===================== Spoken commentary (Web Speech API) =====================
+// ===================== Spoken commentary =====================
 // Speaks the progressive text commentary aloud. Only the new part of each line is spoken,
 // stale chunks are dropped so the voice never lags far behind play, and big moments interrupt.
+// Voice: pre-recorded clips (Kokoro neural TTS, voice "George", built by tools/voice) stitched phrase by
+// phrase on the Web Audio clock. Anything without a recording falls back to the browser's speech engine.
+const APP_VERSION = '1.21'; // shown on the start screen; bump with CACHE in sw.js
 const TTS = ('speechSynthesis' in window && 'SpeechSynthesisUtterance' in window) ? window.speechSynthesis : null;
-let voiceOn = !!TTS && localStorage.getItem('stickVoice') !== '0';
+const CLIPS_OK = !!(window.AudioContext || window.webkitAudioContext) && 'fetch' in window;
+const VOICE = !!TTS || CLIPS_OK;
+let voiceOn = VOICE && localStorage.getItem('stickVoice') !== '0';
 let voicePick = null, voiceUnlocked = false, voiceQ = [], voiceCur = null, voiceLineId = 0;
 const VOICE_MAX_WAIT = 2200; // ms a chunk may wait in the queue before it's too stale to say
 function chooseVoice() {
@@ -241,7 +246,7 @@ function chooseVoice() {
   const score = v => {
     const lang = v.lang.replace('_', '-').toLowerCase(), nm = v.name.toLowerCase();
     let s = 0;
-    if (lang === 'en-au') s += 60; else if (lang === 'en-gb') s += 30; else if (lang === 'en-nz') s += 28; else if (lang === 'en-us') s += 10;
+    if (lang === 'en-gb') s += 60; else if (lang === 'en-au') s += 40; else if (lang === 'en-nz') s += 28; else if (lang === 'en-us') s += 10;
     if (/natural|neural|online|premium|enhanced|google/.test(nm)) s += 25; // higher-quality engines
     if (/male|james|william|lee|daniel|oliver|george|ryan|arthur|gordon/.test(nm) && !/female/.test(nm)) s += 6;
     if (/compact|espeak|novelty|whisper|bad news|bells|zarvox|trinoids|albert|jester|organ|bubbles|boing|cellos|superstar|wobble/.test(nm)) s -= 80;
@@ -251,11 +256,12 @@ function chooseVoice() {
   voicePick = vs.sort((a, b) => score(b) - score(a))[0];
 }
 if (TTS) { chooseVoice(); TTS.addEventListener?.('voiceschanged', chooseVoice); }
-// Mobile browsers only allow speech that starts from a user gesture: prime it on the first tap/key.
+// Mobile browsers only allow audio that starts from a user gesture: prime it on the first tap/key.
 function unlockVoice() {
-  if (!TTS || voiceUnlocked) return;
+  if (voiceUnlocked) return;
   voiceUnlocked = true;
-  try { TTS.cancel(); const u = new SpeechSynthesisUtterance(' '); u.volume = 0; TTS.speak(u); TTS.resume(); } catch (_) {}
+  if (CLIPS_OK) { unlockAudio(); loadClipIndex(); }
+  if (TTS) try { TTS.cancel(); const u = new SpeechSynthesisUtterance(' '); u.volume = 0; TTS.speak(u); TTS.resume(); } catch (_) {}
 }
 const KEEP_CAPS = /^(LBW|DRS|TV|MCG|SCG)$/;
 function speechText(s) {
@@ -265,26 +271,95 @@ function speechText(s) {
     .replace(/\s*—\s*/g, ', ')            // em-dash -> short breath
     .replace(/\s*•\s*/g, '. ')
     .replace(/\b1st\b/g, 'first').replace(/\b2nd\b/g, 'second').replace(/\b3rd\b/g, 'third')
-    .replace(/(\d+) for (\d+)/g, '$1 for $2')
     .replace(/^[\s,.;:!?]+/, '')
     .replace(/,\s*([!?.])/g, '$1')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
+// Phrases (split at punctuation) as lowercase word lists + how the phrase ends. Shared with tools/voice/build.mjs.
+function voicePhrases(s) {
+  const out = [], re = /([^,.!?;:…()"]+)([,.!?;:…()"]*)/g;
+  let m;
+  while ((m = re.exec(s.toLowerCase().replace(/[’‘]/g, "'")))) {
+    const words = (m[1].replace(/-/g, ' ').match(/[a-z0-9']+/g) || []).map(w => w.replace(/^'+|'+$/g, '')).filter(Boolean);
+    if (!words.length) continue;
+    const p = m[2] || '';
+    out.push({ words, end: /!/.test(p) ? '!' : /\?/.test(p) ? '?' : /[.;:…]/.test(p) ? '.' : p ? ',' : '' });
+  }
+  return out;
+}
 // Excitement: shouting (caps) or '!' -> faster & higher; neutral -> measured radio delivery.
 function voiceMood(raw) {
   const caps = /\b[A-Z]{3,}\b/.test(raw.replace(/\bLBW\b/g, ''));
   const bang = (raw.match(/!/g) || []).length;
-  if (caps && bang) return { rate: 1.14, pitch: 1.18, vol: 1 };
-  if (caps || bang) return { rate: 1.08, pitch: 1.08, vol: 1 };
-  return { rate: 1.05, pitch: 0.95, vol: 0.9 };
+  // the biggest moments get the most lift (clips: faster playback = higher pitch, plus extra gain)
+  const huge = /\b(SIX|BOWLED|HAT-TRICK|SCREAMER|BLINDER|UNBELIEVABLE|GONE|OUT|CAUGHT|TAKEN)\b/.test(raw);
+  if (caps && bang) return { rate: 1.14, pitch: 1.18, vol: 1, clipRate: huge ? 1.1 : 1.07, clipVol: huge ? 1 : 0.92 };
+  if (caps || bang) return { rate: 1.08, pitch: 1.08, vol: 1, clipRate: 1.04, clipVol: 0.86 };
+  return { rate: 1.05, pitch: 0.95, vol: 0.9, clipRate: 1, clipVol: 0.74 };
+}
+// ---- pre-recorded clips ----
+const CLIP_DIR = 'voice/george/';
+let clipIdx = null, clipMaxWords = 1, clipLoading = null, voiceBus = null;
+const clipBufs = new Map();
+// the index is tiny (loaded up front); clips themselves load on demand
+function loadClipIndex() {
+  if (!clipLoading) clipLoading = fetch(CLIP_DIR + 'index.json').then(r => r.json())
+    .then(j => { clipIdx = j.clips; clipMaxWords = j.maxWords; }).catch(() => { clipLoading = null; });
+  return clipLoading;
+}
+if (CLIPS_OK) loadClipIndex();
+function getClip(id) {
+  if (!clipBufs.has(id)) {
+    const p = fetch(CLIP_DIR + id + '.mp3').then(r => r.arrayBuffer())
+      .then(ab => new Promise((res, rej) => actx.decodeAudioData(ab, res, rej)))
+      .catch(e => { clipBufs.delete(id); throw e; });
+    clipBufs.set(id, p);
+  }
+  return clipBufs.get(id);
+}
+// Greedy longest match of each phrase against the recorded phrases/words. Unknown words are skipped (and logged).
+function clipPlan(txt) {
+  const plan = [];
+  let missed = 0;
+  for (const ph of voicePhrases(txt)) {
+    const w = ph.words;
+    for (let i = 0; i < w.length;) {
+      let hit = 0;
+      for (let n = Math.min(clipMaxWords, w.length - i); n > 0; n--) if (clipIdx[w.slice(i, i + n).join(' ')]) { hit = n; break; }
+      if (!hit) { missed++; console.warn('[voice] no clip for', w[i], 'in', JSON.stringify(txt)); i++; continue; }
+      plan.push({ id: clipIdx[w.slice(i, i + hit).join(' ')], gap: 0.03 });
+      i += hit;
+    }
+    if (plan.length) plan[plan.length - 1].gap = ph.end === ',' ? 0.16 : ph.end ? 0.28 : 0.05;
+  }
+  return plan.length && missed <= plan.length ? plan : null;
+}
+function playClips(plan, mood, onDone) {
+  const tok = { stopped: false, srcs: [], stop() { this.stopped = true; this.srcs.forEach(s => { s.onended = null; try { s.stop(); } catch (_) {} }); } };
+  Promise.all(plan.map(p => getClip(p.id))).then(bufs => {
+    if (tok.stopped) return;
+    if (!voiceBus) { voiceBus = actx.createGain(); voiceBus.connect(actx.destination); }
+    voiceBus.gain.value = mood.clipVol;
+    let t = actx.currentTime + 0.03;
+    bufs.forEach((b, i) => {
+      const s = actx.createBufferSource();
+      s.buffer = b; s.playbackRate.value = mood.clipRate;
+      s.connect(voiceBus); s.start(t);
+      t += b.duration / mood.clipRate + (i < bufs.length - 1 ? plan[i].gap : 0);
+      tok.srcs.push(s);
+    });
+    tok.srcs[tok.srcs.length - 1].onended = onDone;
+  }).catch(() => { if (!tok.stopped) onDone(); });
+  return tok;
 }
 function voiceStop() {
-  voiceQ = []; voiceCur = null;
+  voiceQ = [];
+  if (voiceCur) { const c = voiceCur; voiceCur = null; c.stop(); }
   if (TTS) try { TTS.cancel(); } catch (_) {}
 }
 function voicePump() {
-  if (!TTS || voiceCur || !voiceQ.length) return;
+  if (!VOICE || voiceCur || !voiceQ.length) return;
   const now = performance.now();
   // drop anything too stale to be worth saying (unless it's the latest chunk of the current line)
   while (voiceQ.length && now - voiceQ[0].at > VOICE_MAX_WAIT && !voiceQ[0].final) voiceQ.shift();
@@ -292,25 +367,35 @@ function voicePump() {
   if (!item) return;
   const txt = speechText(item.raw);
   if (!txt) return voicePump();
-  const u = new SpeechSynthesisUtterance(txt);
-  if (voicePick) { u.voice = voicePick; u.lang = voicePick.lang; } else u.lang = 'en-AU';
   const m = voiceMood(item.raw);
-  u.rate = m.rate; u.pitch = m.pitch; u.volume = m.vol;
-  const done = () => { if (voiceCur && voiceCur.u === u) { voiceCur = null; voicePump(); } };
-  u.onend = done; u.onerror = done;
-  voiceCur = { u, line: item.line, urgent: item.urgent, t0: now };
-  try { TTS.speak(u); } catch (_) { voiceCur = null; }
+  const cur = { line: item.line, urgent: item.urgent, t0: now, clip: false, stop() {} };
+  const done = () => { if (voiceCur === cur) { voiceCur = null; voicePump(); } };
+  const plan = clipIdx && actx ? clipPlan(txt) : null;
+  if (plan) {
+    const tok = playClips(plan, m, done);
+    cur.clip = true; cur.stop = () => tok.stop();
+  } else if (TTS) {
+    const u = new SpeechSynthesisUtterance(txt);
+    if (voicePick) { u.voice = voicePick; u.lang = voicePick.lang; } else u.lang = 'en-GB';
+    u.rate = m.rate; u.pitch = m.pitch; u.volume = m.vol;
+    u.onend = done; u.onerror = done;
+    cur.stop = () => { u.onend = u.onerror = null; try { TTS.cancel(); } catch (_) {} };
+    voiceCur = cur;
+    try { TTS.speak(u); } catch (_) { voiceCur = null; }
+    return;
+  } else return voicePump();
+  voiceCur = cur;
 }
 // newLine: start of a fresh commentary line; urgent: live action that should cut off older talk.
 function voiceSay(raw, newLine, urgent, result = false) {
-  if (!TTS || !voiceOn || !voiceUnlocked || !raw || !raw.trim()) return;
+  if (!VOICE || !voiceOn || !voiceUnlocked || !raw || !raw.trim()) return;
   if (newLine) {
     voiceLineId++;
     voiceQ = [];
     // over intros are trimmed to their first clause when spoken (the field details stay on screen)
     if (/^Over \d/.test(raw)) { const cut = raw.indexOf(' — '); if (cut > 20) raw = raw.slice(0, cut) + '.'; }
     // a new ball's line cuts off older talk that has already run for a while
-    if (voiceCur && (urgent || performance.now() - voiceCur.t0 > 1500)) { const c = voiceCur; voiceCur = null; try { TTS.cancel(); } catch (_) {} c.u.onend = c.u.onerror = null; }
+    if (voiceCur && (urgent || performance.now() - voiceCur.t0 > 1500)) { const c = voiceCur; voiceCur = null; c.stop(); }
   } else if (urgent && voiceCur && voiceCur.line !== voiceLineId) {
     voiceStop();
   }
@@ -321,19 +406,21 @@ function voiceSay(raw, newLine, urgent, result = false) {
   else voiceQ.push({ raw, line: voiceLineId, urgent, final, at: performance.now() });
   voicePump();
 }
-// Safety net: some engines occasionally never fire onend.
+// Safety net: some speech engines occasionally never fire onend (clips end on the audio clock).
 setInterval(() => {
-  if (!TTS || !voiceCur) return;
-  if (!TTS.speaking && !TTS.pending && performance.now() - voiceCur.t0 > 600) { voiceCur = null; voicePump(); }
-  else if (performance.now() - voiceCur.t0 > 12000) { voiceStop(); }
+  if (!voiceCur) return;
+  const age = performance.now() - voiceCur.t0;
+  if (!voiceCur.clip && TTS && !TTS.speaking && !TTS.pending && age > 600) { voiceCur = null; voicePump(); }
+  else if (age > 12000) { voiceStop(); }
 }, 400);
 function toggleVoice() {
-  if (!TTS) return;
+  if (!VOICE) return;
   voiceOn = !voiceOn; localStorage.setItem('stickVoice', voiceOn ? '1' : '0');
   buzz([10]);
   unlockVoice();
   if (!voiceOn) voiceStop();
-  else voiceSay('Commentary on.', true, true);
+  else if (clipIdx) voiceSay('Commentary on.', true, true);
+  else loadClipIndex().then(() => voiceSay('Commentary on.', true, true));
   say(voiceOn ? 'Voice ON' : 'Voice OFF', '#7fd7ff', '', 900);
 }
 // ===================== Sound effects (Web Audio, synthesised: no audio files) =====================
@@ -527,23 +614,24 @@ function deliveryDesc(b, bw) {
   return `${lenTxt} ${line}`;
 }
 
+// Name the shot the player actually chose (input direction) for this delivery. hitAng only matters for
+// where the ball went (corridorName) — timing deflects it, but a mistimed cut is still a cut.
 function cricketShotName(sw, hitAng, b) {
   if (!sw) return 'shot';
   if (sw.type === 'block') return (b && b.len === 'SHORT') ? 'defensive prod' : 'forward defensive';
-  if (sw.type === 'ramp') return 'ramp shot';
-  if (sw.type === 'latecut') return 'late cut';
-  if (sw.type === 'glance') return (b && (b.bouncer || b.len === 'SHORT')) ? 'hook shot' : 'leg glance';
-  if (sw.type === 'cut') return (b && b.len === 'SHORT') ? 'square cut' : 'cover drive';
-  if (sw.type === 'pull') {
-    if (b && b.bouncer) return 'hook shot';
-    if (b && b.len === 'SHORT') return 'pull shot';
-    const a = hitAng != null ? hitAng : (sw.ang || 0);
-    return a > -0.95 ? 'on drive' : 'flick off the pads';
+  const a = wrap(sw.ang || 0), x = Math.abs(a);
+  const short = b && (b.len === 'SHORT' || b.bouncer), spin = bowler && bowler.bw.kind === 'spin';
+  const onLegs = b && b.endX < -0.18;
+  if (x > 2.85) return 'ramp shot';
+  if (x < 0.35) return short ? 'back foot punch' : 'straight drive';
+  if (a > 0) {
+    if (a < 1.15) return short ? 'back foot punch' : 'cover drive';
+    if (a < 2.2) return short ? 'square cut' : 'cut';
+    return 'late cut';
   }
-  const a = hitAng != null ? hitAng : (sw.ang || 0);
-  if (a > 0.25) return 'cover drive';
-  if (a < -0.25) return 'on drive';
-  return 'straight drive';
+  if (a > -1.15) return b && b.bouncer ? 'hook shot' : short ? 'pull shot' : onLegs ? 'clip off the pads' : 'on drive';
+  if (a > -2.2) return b && b.bouncer ? 'hook shot' : short ? 'pull shot' : spin ? 'sweep shot' : onLegs ? 'flick off the pads' : 'pull shot';
+  return short ? 'hook shot' : spin ? 'paddle sweep' : 'leg glance';
 }
 function previewShotLabel(opt) {
   if (!opt) return '';
@@ -601,7 +689,7 @@ function updateUI() {
   UI.pause = { x: rightX - sz, y: topY, w: sz, h: sz };
   UI.hint = { x: rightX - sz * 2 - 8, y: topY, w: sz, h: sz };
   UI.help = { x: rightX - sz * 3 - 16, y: topY, w: sz, h: sz };
-  UI.voice = TTS ? { x: rightX - sz * 4 - 24, y: topY, w: sz, h: sz } : { x: UI.help.x, y: -999, w: 0, h: 0 };
+  UI.voice = VOICE ? { x: rightX - sz * 4 - 24, y: topY, w: sz, h: sz } : { x: UI.help.x, y: -999, w: 0, h: 0 };
   const btnW = isPortrait ? Math.min(300, W - 60) : 300;
   const cx = W / 2;
   const playY = isPortrait ? Math.round(H * 0.56) : Math.round(H * 0.55);
@@ -610,7 +698,7 @@ function updateUI() {
   UI.chaseBtn = { x: cx + 6, y: playY, w: pillW, h: 60 };
   UI.helpBtn = { x: cx - btnW / 2, y: playY + 76, w: pillW, h: 44 };
   UI.hintBtn = { x: cx + 6, y: playY + 76, w: pillW, h: 44 };
-  const toggles = ['vibrate' in navigator && 'hapBtn', TTS && 'voiceBtn', AC && 'soundBtn'].filter(Boolean);
+  const toggles = ['vibrate' in navigator && 'hapBtn', VOICE && 'voiceBtn', AC && 'soundBtn'].filter(Boolean);
   UI.hapBtn = {}; UI.voiceBtn = {}; UI.soundBtn = {};
   const tw = (btnW - 8 * (toggles.length - 1)) / Math.max(1, toggles.length);
   toggles.forEach((k, i) => { UI[k] = { x: cx - btnW / 2 + i * (tw + 8), y: playY + 132, w: tw, h: 36 }; });
@@ -1570,9 +1658,9 @@ function finishRuns() {
 
 function describe() {
   if (!swing) return '';
-  const name = { drive: 'Driven', cut: 'Cut', latecut: 'Late cut', pull: ball.len === 'SHORT' ? 'Pulled' : 'Flicked', glance: 'Glanced', ramp: 'Ramped', block: 'Blocked' }[swing.type];
   if (hb && hb.kind === 'edge') return 'Edged!';
-  if (swing.q === 2) return name + ' across the line';
+  const name = cap(cricketShotName(swing, hb ? hb.ang : null, ball));
+  if (swing.q === 2 && swing.type !== 'block') return name + ', across the line';
   return name;
 }
 
@@ -2910,7 +2998,7 @@ function drawHUD() {
 
   // Scoreboard (safe-area aware, auto-sized for portrait & landscape)
   const sbX = Math.round(safe.left + 8), sbY = Math.round(safe.top + 8);
-  const maxSbW = (TTS ? UI.voice.x : UI.help.x) - sbX - 8;
+  const maxSbW = (VOICE ? UI.voice.x : UI.help.x) - sbX - 8;
   const sbW = isPortrait ? Math.max(210, Math.min(275, maxSbW)) : 310;
   const sbH = isPortrait ? 92 : 96;
   ctx.fillStyle = 'rgba(0,0,0,0.68)'; roundRect(sbX, sbY, sbW, sbH, 10); ctx.fill();
@@ -2989,7 +3077,7 @@ function drawHelpIconButton() {
   ctx.textBaseline = 'alphabetic';
 }
 function drawVoiceButton() {
-  if (!TTS) return;
+  if (!VOICE) return;
   const b = UI.voice;
   ctx.fillStyle = voiceOn ? 'rgba(80,190,255,0.9)' : 'rgba(0,0,0,0.58)'; roundRect(b.x, b.y, b.w, b.h, 9); ctx.fill();
   const cx = b.x + b.w * 0.4, cy = b.y + b.h * 0.42, s = b.h / 52;
@@ -3115,8 +3203,9 @@ function drawOverlay() {
     drawButton(UI.helpBtn, '? HOW TO PLAY', 'rgba(255,255,255,0.15)', '#fff', 14);
     drawButton(UI.hintBtn, hints ? 'HINTS: ON' : 'HINTS: OFF', hints ? '#e0b800' : 'rgba(255,255,255,0.15)', hints ? '#111' : '#fff', 14);
     if ('vibrate' in navigator) drawButton(UI.hapBtn, haptics ? 'HAPTICS ON' : 'HAPTICS OFF', haptics ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.1)', '#ddd', 12);
-    if (TTS) drawButton(UI.voiceBtn, voiceOn ? 'VOICE ON' : 'VOICE OFF', voiceOn ? 'rgba(80,190,255,0.35)' : 'rgba(255,255,255,0.1)', '#fff', 12);
+    if (VOICE) drawButton(UI.voiceBtn, voiceOn ? 'VOICE ON' : 'VOICE OFF', voiceOn ? 'rgba(80,190,255,0.35)' : 'rgba(255,255,255,0.1)', '#fff', 12);
     if (AC) drawButton(UI.soundBtn, soundOn ? 'SOUND ON' : 'SOUND OFF', soundOn ? 'rgba(120,220,140,0.35)' : 'rgba(255,255,255,0.1)', '#fff', 12);
+    text('v' + APP_VERSION, W - safe.right - 10, H - safe.bottom - 10, 12, 'rgba(255,255,255,0.55)', 'right', false);
   } else if (state === 'over') {
     drawInningsOver();
   }
@@ -3319,7 +3408,7 @@ function handlePointerDown(e) {
     if (inRect(x, y, UI.helpBtn)) { showHelp = true; buzz([8]); return; }
     if (inRect(x, y, UI.hintBtn)) { toggleHints(); return; }
     if ('vibrate' in navigator && inRect(x, y, UI.hapBtn)) { toggleHaptics(); return; }
-    if (TTS && inRect(x, y, UI.voiceBtn)) { toggleVoice(); return; }
+    if (VOICE && inRect(x, y, UI.voiceBtn)) { toggleVoice(); return; }
     if (AC && inRect(x, y, UI.soundBtn)) { toggleSound(); return; }
     if (inRect(x, y, UI.playBtn, 6)) { buzz([15]); newInnings('classic'); return; }
     if (inRect(x, y, UI.chaseBtn, 6)) { buzz([15]); newInnings('chase'); return; }
